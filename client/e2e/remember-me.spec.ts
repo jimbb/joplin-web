@@ -162,9 +162,10 @@ test.describe("remember me for 30 days", () => {
       await page.context().clearCookies({ name: "joplin_web_session" });
       await page.reload();
 
-      // Should stay signed in via remember-me restore with no session-expired dialog
-      await expect(page).toHaveURL(/\/notes$/);
-      await expect(page.getByRole("heading", { name: "All Notes" })).toBeVisible();
+      // Should stay signed in via remember-me restore with no session-expired dialog (this branch
+      // opens the list's top note on desktop, so the URL may end in /notes/<id>)
+      await expect(page).toHaveURL(/\/notes(\/[0-9a-f]{32})?$/);
+      await expect(page.getByRole("button", { name: "Sign In" })).toHaveCount(0);
       await expect(page.getByRole("dialog", { name: "Session expired" })).toHaveCount(0);
 
       const afterCookies = await page.context().cookies();
