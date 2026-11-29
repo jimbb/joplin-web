@@ -298,6 +298,8 @@ test("navigates on a phone between menu, list and note @phone", async ({ page })
 
   await page.getByRole("button", { name: "Toggle navigation menu" }).click();
   const menu = page.getByRole("dialog", { name: "Navigation Menu" });
+  // iOS Safari zooms into a focused field under 16px
+  await expect(menu.getByRole("searchbox", { name: "Search notes" })).toHaveCSS("font-size", "16px");
   await menu.getByRole("button", { name: "Expand Personal" }).click();
   await menu.getByRole("button", { name: /^Travel/ }).click();
   await expect(menu).toBeHidden();
@@ -309,6 +311,7 @@ test("navigates on a phone between menu, list and note @phone", async ({ page })
 
   await page.getByRole("button", { name: "Close note view" }).click();
   await expect(page.getByRole("textbox", { name: "Filter this list" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Filter this list" })).toHaveCSS("font-size", "16px");
   await expect(page).toHaveURL(new RegExp(`/notebooks/${demoId("nb-travel")}$`));
 });
 

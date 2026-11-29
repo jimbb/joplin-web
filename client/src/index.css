@@ -485,3 +485,13 @@
 .dark .hljs-bullet {
   color: #e5c07b;
 }
+
+/* iOS Safari zooms the page into a focused field whose text is under 16px; unlayered so it beats text-xs/text-sm */
+@media (pointer: coarse) {
+  input:not([aria-label="Note title"]),
+  textarea,
+  select,
+  .cm-content {
+    font-size: 16px;
+  }
+}
