@@ -1,4 +1,4 @@
-import { AnchorHTMLAttributes, useEffect, useState } from "react";
+import { AnchorHTMLAttributes, useEffect, useState, useSyncExternalStore } from "react";
 import { ChevronLeft, Loader2 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -95,6 +95,25 @@ export function PdfViewerDialog({
   );
 }
 
+/** The PDF in the viewer. Kept outside the links: a note's Markdown remounts its embeds when it re-renders. */
+let openPdf: { resourceId: string; fileName: string } | null = null;
+const listeners = new Set<() => void>();
+function setOpenPdf(next: typeof openPdf) {
+  openPdf = next;
+  listeners.forEach((listener) => listener());
+}
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+/** Shows the PDF a {@link PdfOpenLink} opened; mounted once by AppLayout (closes when the page changes) */
+export function PdfViewerHost() {
+  const pdf = useSyncExternalStore(subscribe, () => openPdf);
+  useEffect(() => () => setOpenPdf(null), []);
+  return pdf && <PdfViewerDialog key={pdf.resourceId} {...pdf} onClose={() => setOpenPdf(null)} />;
+}
+
 /**
  * "Open" link for a PDF attachment: a new browser tab, or the in-app viewer when Joplin Web is
  * installed as an app (an iPhone home-screen app opens its own links in its window, which has no Back).
@@ -105,23 +124,19 @@ export function PdfOpenLink({
   children,
   ...props
 }: AnchorHTMLAttributes<HTMLAnchorElement> & { resourceId: string; fileName: string }) {
-  const [open, setOpen] = useState(false);
   return (
-    <>
-      <a
-        {...props}
-        href={`${getResourceUrl(resourceId)}?view=pdf`}
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={(e) => {
-          if (!isInstalledApp()) return;
-          e.preventDefault();
-          setOpen(true);
-        }}
-      >
-        {children}
-      </a>
-      {open && <PdfViewerDialog resourceId={resourceId} fileName={fileName} onClose={() => setOpen(false)} />}
-    </>
+    <a
+      {...props}
+      href={`${getResourceUrl(resourceId)}?view=pdf`}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => {
+        if (!isInstalledApp()) return;
+        e.preventDefault();
+        setOpenPdf({ resourceId, fileName });
+      }}
+    >
+      {children}
+    </a>
   );
 }

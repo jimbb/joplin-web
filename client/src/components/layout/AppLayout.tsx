@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Header } from "./Header";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { MOBILE_SEARCH_INPUT_ID } from "@/lib/ui-constants";
+import { PdfViewerHost } from "@/components/common/PdfViewer";
 import { NotebookBreadcrumb } from "@/lib/types";
 import { useAutoRefresh } from "@/hooks/use-connection";
 import { useAiStatus } from "@/hooks/use-workspace";
@@ -129,6 +130,7 @@ export function AppLayout({
         </main>
       </div>
 
+      <PdfViewerHost />
       <CommandPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}

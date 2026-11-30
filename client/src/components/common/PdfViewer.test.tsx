@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { PdfOpenLink } from "./PdfViewer";
+import { PdfOpenLink, PdfViewerHost } from "./PdfViewer";
 
 const renderPdfPages = vi.hoisted(() =>
   vi.fn(async (_id: string, _width: number, onPage: (url: string) => void) => {
@@ -37,13 +37,25 @@ describe("PdfOpenLink", () => {
 
   it("shows every page in an in-app viewer with Back when installed as an app", async () => {
     stubStandalone(true);
-    render(<PdfOpenLink resourceId={RES_ID} fileName="scan.pdf">Open</PdfOpenLink>);
+    const page = (key: string) => (
+      <>
+        <PdfOpenLink key={key} resourceId={RES_ID} fileName="scan.pdf">
+          Open
+        </PdfOpenLink>
+        <PdfViewerHost />
+      </>
+    );
+    const { rerender } = render(page("a"));
 
     expect(fireEvent.click(screen.getByRole("link", { name: "Open" }))).toBe(false);
     const dialog = await screen.findByRole("dialog", { name: "scan.pdf" });
     await waitFor(() => expect(screen.getAllByRole("img").map((img) => img.getAttribute("alt"))).toEqual(["Page 1", "Page 2"]));
     expect(renderPdfPages).toHaveBeenCalledWith(RES_ID, expect.any(Number), expect.any(Function), expect.any(AbortSignal));
     expect(dialog.textContent).not.toContain("Loading");
+    // The note's Markdown remounts its PDF embed when it re-renders; the viewer stays
+    rerender(page("b"));
+    expect(screen.getByRole("dialog", { name: "scan.pdf" })).toBe(dialog);
+    expect(renderPdfPages).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
