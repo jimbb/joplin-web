@@ -340,11 +340,11 @@ test("searches from the phone menu on Enter, then changes the query above the re
 
 test("opens a PDF in an in-app viewer with Back when installed as an app @phone", async ({ page }) => {
   // Playwright can't launch an installed app: report its display mode instead
-  await page.addInitScript(() => {
+  await page.addInitScript(`{
     const real = window.matchMedia.bind(window);
-    window.matchMedia = (query: string) =>
-      query.includes("display-mode: standalone") ? ({ matches: true, media: query } as MediaQueryList) : real(query);
-  });
+    window.matchMedia = (query) =>
+      query.includes("display-mode: standalone") ? { matches: true, media: query } : real(query);
+  }`);
   await signIn(page);
   await page.goto(`/notes/${demoId("note-scanned-invoice")}`);
   await expect(page.getByRole("heading", { level: 1, name: "2024_03_11.pdf" })).toBeVisible();

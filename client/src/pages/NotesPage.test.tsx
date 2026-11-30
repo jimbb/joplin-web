@@ -210,7 +210,8 @@ describe("NotesPage", () => {
     expect(await screen.findByText("1 found", {}, { timeout: 2000 })).toBeTruthy();
 
     // The last one: the header's field comes first (hidden on phones by CSS, which jsdom ignores)
-    const phoneField = screen.getAllByRole("searchbox", { name: "Search notes" }).at(-1) as HTMLInputElement;
+    const fields = screen.getAllByRole("searchbox", { name: "Search notes" });
+    const phoneField = fields[fields.length - 1] as HTMLInputElement;
     expect(phoneField.value).toBe("alfama");
     fireEvent.focus(phoneField);
     fireEvent.change(phoneField, { target: { value: "" } });
