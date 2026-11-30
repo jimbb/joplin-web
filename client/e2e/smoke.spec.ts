@@ -351,7 +351,8 @@ test("opens a PDF in an in-app viewer with Back when installed as an app @phone"
 
   await page.locator(".prose-content").getByRole("link", { name: "Open", exact: true }).click();
   const viewer = page.getByRole("dialog", { name: "2024_03_11.pdf" });
-  await expect(viewer.getByRole("img", { name: "Page 1" })).toBeVisible();
+  // pdf.js and its worker load on first use
+  await expect(viewer.getByRole("img", { name: "Page 1" })).toBeVisible({ timeout: 15_000 });
   await expect(page).toHaveURL(new RegExp(`/notes/${demoId("note-scanned-invoice")}$`));
 
   await viewer.getByRole("button", { name: "Back" }).click();
