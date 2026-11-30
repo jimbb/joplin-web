@@ -235,13 +235,7 @@ export function HomePage() {
             onCloseMobile?.();
           }}
           searchQuery={searchQuery}
-          onSearchChange={(q) => {
-            setSearchQuery(q);
-            if (q.trim().length >= 2) {
-              navigate(`/notes?q=${encodeURIComponent(q.trim())}`);
-              onCloseMobile?.();
-            }
-          }}
+          onSearchChange={setSearchQuery}
           onCloseMobile={onCloseMobile}
           readOnly={readOnly}
         />

@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { QueryError } from "@/components/common/QueryError";
 import { ResourceImage } from "@/components/common/ResourceImage";
+import { PdfOpenLink } from "@/components/common/PdfViewer";
 import { useNoteAttachments, useRunResourceOcr } from "@/hooks/use-workspace";
 import { downloadResource, getResourceUrl } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -171,9 +172,9 @@ export function AttachmentsDrawer({ noteId, open, onOpenChange }: AttachmentsDra
                       )}
                       {att.kind === "pdf" && (
                         <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">
-                          <a href={`${getResourceUrl(att.id)}?view=pdf`} target="_blank" rel="noopener noreferrer">
+                          <PdfOpenLink resourceId={att.id} fileName={name}>
                             Open
-                          </a>
+                          </PdfOpenLink>
                         </Button>
                       )}
                       <Button

@@ -315,6 +315,50 @@ test("navigates on a phone between menu, list and note @phone", async ({ page })
   await expect(page).toHaveURL(new RegExp(`/notebooks/${demoId("nb-travel")}$`));
 });
 
+test("searches from the phone menu on Enter, then changes the query above the results @phone", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/home");
+  await page.getByRole("button", { name: "Toggle navigation menu" }).click();
+  const menu = page.getByRole("dialog", { name: "Navigation Menu" });
+  const menuSearch = menu.getByRole("searchbox", { name: "Search notes" });
+
+  // Typing stays in the menu (it used to jump to the results after two letters)
+  await menuSearch.pressSequentially("Lisbon");
+  await expect(menuSearch).toHaveValue("Lisbon");
+  await expect(page).toHaveURL(/\/home$/);
+  await menuSearch.press("Enter");
+  await expect(menu).toBeHidden();
+  await expect(page).toHaveURL(/\/notes\?q=Lisbon$/);
+  await expect(page.getByText(/\d+ found/)).toBeVisible();
+
+  // No need to reopen the menu to search again
+  const resultsSearch = page.getByRole("searchbox", { name: "Search notes" });
+  await expect(resultsSearch).toHaveValue("Lisbon");
+  await resultsSearch.fill("Backup Storage");
+  await expect(page.getByText("Found in attachment:")).toBeVisible();
+});
+
+test("opens a PDF in an in-app viewer with Back when installed as an app @phone", async ({ page }) => {
+  // Playwright can't launch an installed app: report its display mode instead
+  await page.addInitScript(() => {
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = (query: string) =>
+      query.includes("display-mode: standalone") ? ({ matches: true, media: query } as MediaQueryList) : real(query);
+  });
+  await signIn(page);
+  await page.goto(`/notes/${demoId("note-scanned-invoice")}`);
+  await expect(page.getByRole("heading", { level: 1, name: "2024_03_11.pdf" })).toBeVisible();
+
+  await page.locator(".prose-content").getByRole("link", { name: "Open", exact: true }).click();
+  const viewer = page.getByRole("dialog", { name: "2024_03_11.pdf" });
+  await expect(viewer.getByRole("img", { name: "Page 1" })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/notes/${demoId("note-scanned-invoice")}$`));
+
+  await viewer.getByRole("button", { name: "Back" }).click();
+  await expect(viewer).toBeHidden();
+  await expect(page.getByRole("heading", { level: 1, name: "2024_03_11.pdf" })).toBeVisible();
+});
+
 test("keeps to-dos out of Notes lists, opens a task in the Tasks Hub pane, toggles it complete, and goes back", async ({
   page,
 }) => {

@@ -457,6 +457,42 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
+  it("opens the results only on Enter outside the note list, not while typing", () => {
+    const onCloseMobile = vi.fn();
+    const onSearchChange = vi.fn();
+    const props = {
+      onSelectAllNotes: vi.fn(),
+      onSelectTrash: vi.fn(),
+      onSelectNotebook: vi.fn(),
+      onSelectTag: vi.fn(),
+      onSearchChange,
+      onCloseMobile,
+    };
+    const { rerender } = renderWithProviders(
+      <>
+        <Sidebar searchQuery="" {...props} />
+        <LocationProbe />
+      </>,
+      { route: "/home" }
+    );
+
+    const search = screen.getByRole("searchbox", { name: "Search notes" });
+    fireEvent.change(search, { target: { value: "ti" } });
+    expect(onSearchChange).toHaveBeenCalledWith("ti");
+    expect(screen.getByTestId("location").textContent).toBe("/home");
+    expect(onCloseMobile).not.toHaveBeenCalled();
+
+    rerender(
+      <>
+        <Sidebar searchQuery=" ting password " {...props} />
+        <LocationProbe />
+      </>
+    );
+    fireEvent.keyDown(screen.getByRole("searchbox", { name: "Search notes" }), { key: "Enter" });
+    expect(screen.getByTestId("location").textContent).toBe("/notes?q=ting%20password");
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+  });
+
   it("renders Shortcuts for favorited notes, pinned notebooks, and saved searches and supports removing & pinning", async () => {
     const starredNoteId = id("c");
     const prefs = {

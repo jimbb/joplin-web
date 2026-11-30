@@ -3,6 +3,7 @@ import { Download, ExternalLink, FileText } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, downloadResource, getResourceUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { PdfOpenLink } from "./PdfViewer";
 
 interface PdfEmbedProps {
   resourceId: string;
@@ -53,16 +54,15 @@ export function PdfEmbed({ resourceId, fileName }: PdfEmbedProps) {
           </span>
         </span>
         <span className="flex items-center gap-1 shrink-0">
-          <a
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
+          <PdfOpenLink
+            resourceId={resourceId}
+            fileName={fileName}
             className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors no-underline"
-            title={`Open ${fileName} in new tab`}
+            title={`Open ${fileName}`}
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Open</span>
-          </a>
+          </PdfOpenLink>
           <button
             type="button"
             onClick={() => void handleDownload()}

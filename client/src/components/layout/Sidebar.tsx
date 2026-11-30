@@ -380,8 +380,12 @@ export function Sidebar({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                // Outside the note list (no onApplySavedSearch), open the results there as saved searches do
+                const q = searchQuery.trim();
+                if (!onApplySavedSearch && q) navigate(`/notes?q=${encodeURIComponent(q)}`);
                 // Close the menu so the results are visible
-                if (e.key === "Enter") onCloseMobile();
+                onCloseMobile();
               }}
               enterKeyHint="search"
               className="h-8 pl-8 pr-7 text-xs bg-background/60 border-sidebar-border focus-visible:ring-primary/60 [&::-webkit-search-cancel-button]:hidden"

@@ -1,4 +1,4 @@
-import type { DocumentInitParameters, PDFDocumentProxy } from "pdfjs-dist/types/src/display/api";
+import type { DocumentInitParameters, PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist/types/src/display/api";
 import { fetchResourceBytes, onClearResourceCache } from "./api";
 
 /** Rendered width in CSS pixels (times devicePixelRatio): note-list cards show it at 56 px */
@@ -89,7 +89,8 @@ async function limited<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
-async function renderFirstPage(resourceId: string): Promise<PdfThumbnail> {
+/** Downloads a PDF resource and opens it with pdf.js; the caller destroys the returned task */
+async function openPdf(resourceId: string) {
   const [pdfjs, data] = await Promise.all([
     loadPdfJs(),
     // Same `?view=pdf` URL as the iframe so the browser HTTP cache can reuse the response
@@ -105,56 +106,101 @@ async function renderFirstPage(resourceId: string): Promise<PdfThumbnail> {
     verbosity: pdfjs.VerbosityLevel?.ERRORS ?? 0,
   } as DocumentInitParameters & { isEvalSupported: boolean };
 
-  const loadingTask = pdfjs.getDocument(initParams);
+  return pdfjs.getDocument(initParams);
+}
+
+/** Draws `page` on a white `canvas` `cssWidth` CSS pixels wide at device pixel ratio; returns its size at scale 1 */
+async function drawPage(page: PDFPageProxy, cssWidth: number, canvas: HTMLCanvasElement) {
+  const baseViewport = page.getViewport({ scale: 1 });
+  if (!baseViewport.width || !baseViewport.height) {
+    throw new Error("PDF page has invalid dimensions");
+  }
+
+  const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), MAX_DEVICE_PIXEL_RATIO);
+  const scale = Math.min(
+    (cssWidth * dpr) / baseViewport.width,
+    MAX_CANVAS_DIMENSION / baseViewport.width,
+    MAX_CANVAS_DIMENSION / baseViewport.height
+  );
+  const viewport = page.getViewport({ scale });
+
+  canvas.width = Math.max(1, Math.round(viewport.width));
+  canvas.height = Math.max(1, Math.round(viewport.height));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Could not create 2D canvas context");
+  }
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  await page.render({
+    canvas,
+    canvasContext: ctx,
+    viewport,
+    background: "#ffffff",
+  }).promise;
+  page.cleanup?.();
+  return baseViewport;
+}
+
+async function canvasBlob(canvas: HTMLCanvasElement, type: string): Promise<Blob> {
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type));
+  if (!blob) {
+    throw new Error("Could not encode PDF page");
+  }
+  return blob;
+}
+
+async function renderFirstPage(resourceId: string): Promise<PdfThumbnail> {
+  const loadingTask = await openPdf(resourceId);
   let pdfDoc: PDFDocumentProxy | null = null;
   const canvas = document.createElement("canvas");
 
   try {
     pdfDoc = await loadingTask.promise;
     const pageCount = pdfDoc.numPages;
-    const page = await pdfDoc.getPage(1);
-    const baseViewport = page.getViewport({ scale: 1 });
-    if (!baseViewport.width || !baseViewport.height) {
-      throw new Error("PDF page has invalid dimensions");
-    }
-
-    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), MAX_DEVICE_PIXEL_RATIO);
-    const scale = Math.min(
-      (THUMBNAIL_TARGET_WIDTH * dpr) / baseViewport.width,
-      MAX_CANVAS_DIMENSION / baseViewport.width,
-      MAX_CANVAS_DIMENSION / baseViewport.height
-    );
-    const viewport = page.getViewport({ scale });
-
-    canvas.width = Math.max(1, Math.round(viewport.width));
-    canvas.height = Math.max(1, Math.round(viewport.height));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      throw new Error("Could not create 2D canvas context");
-    }
-
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    await page.render({
-      canvas,
-      canvasContext: ctx,
-      viewport,
-      background: "#ffffff",
-    }).promise;
-    page.cleanup?.();
-
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!blob) {
-      throw new Error("Could not encode PDF thumbnail");
-    }
+    const base = await drawPage(await pdfDoc.getPage(1), THUMBNAIL_TARGET_WIDTH, canvas);
+    const blob = await canvasBlob(canvas, "image/png");
 
     return {
       url: URL.createObjectURL(blob),
       pageCount,
-      width: baseViewport.width,
-      height: baseViewport.height,
+      width: base.width,
+      height: base.height,
     };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    await pdfDoc?.cleanup?.().catch(() => undefined);
+    await loadingTask.destroy?.().catch(() => undefined);
+  }
+}
+
+/**
+ * Renders every page of a PDF resource in order as `blob:` JPEG URLs `cssWidth` CSS pixels wide
+ * (at device pixel ratio), handing each to `onPage` as soon as it is ready. Stops once `signal`
+ * aborts; the caller revokes the URLs it received.
+ */
+// shortcut: renders all pages up front, one at a time; render only pages near the viewport if long scans feel slow
+export async function renderPdfPages(
+  resourceId: string,
+  cssWidth: number,
+  onPage: (url: string) => void,
+  signal: AbortSignal
+): Promise<void> {
+  const loadingTask = await openPdf(resourceId);
+  let pdfDoc: PDFDocumentProxy | null = null;
+  const canvas = document.createElement("canvas");
+
+  try {
+    pdfDoc = await loadingTask.promise;
+    for (let n = 1; n <= pdfDoc.numPages && !signal.aborted; n++) {
+      await drawPage(await pdfDoc.getPage(n), cssWidth, canvas);
+      const blob = await canvasBlob(canvas, "image/jpeg");
+      if (signal.aborted) break;
+      onPage(URL.createObjectURL(blob));
+    }
   } finally {
     canvas.width = 0;
     canvas.height = 0;

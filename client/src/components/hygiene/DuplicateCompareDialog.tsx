@@ -29,9 +29,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkdownRenderer } from "@/components/common/MarkdownRenderer";
 import { ResourceImage } from "@/components/common/ResourceImage";
+import { PdfOpenLink } from "@/components/common/PdfViewer";
 import { useNote } from "@/hooks/use-notes";
 import { useNoteAttachments } from "@/hooks/use-workspace";
-import { getResourceUrl } from "@/lib/api";
 import { noteDisplayTitle } from "@/lib/format";
 import { getCachedPdfThumbnail, getPdfThumbnail } from "@/lib/pdf-thumbnail";
 import { buildComparableText, diffWords } from "@/lib/word-diff";
@@ -288,9 +288,9 @@ function ComparePane({
                     </div>
                     {att.kind === "pdf" && (
                       <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs shrink-0">
-                        <a href={`${getResourceUrl(att.id)}?view=pdf`} target="_blank" rel="noopener noreferrer">
+                        <PdfOpenLink resourceId={att.id} fileName={name}>
                           View
-                        </a>
+                        </PdfOpenLink>
                       </Button>
                     )}
                   </div>

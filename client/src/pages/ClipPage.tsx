@@ -227,13 +227,7 @@ export function ClipPage() {
             onCloseMobile?.();
           }}
           searchQuery={headerSearch}
-          onSearchChange={(q) => {
-            setHeaderSearch(q);
-            if (q.trim().length >= 2) {
-              navigate(`/notes?q=${encodeURIComponent(q.trim())}`);
-              onCloseMobile?.();
-            }
-          }}
+          onSearchChange={setHeaderSearch}
           onCloseMobile={onCloseMobile}
           readOnly={readOnly}
         />

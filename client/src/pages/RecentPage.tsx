@@ -135,13 +135,7 @@ export function RecentPage() {
             onCloseMobile?.();
           }}
           searchQuery={headerSearchQuery}
-          onSearchChange={(q) => {
-            setHeaderSearchQuery(q);
-            if (q.trim().length >= 2) {
-              navigate(`/notes?q=${encodeURIComponent(q.trim())}`);
-              onCloseMobile?.();
-            }
-          }}
+          onSearchChange={setHeaderSearchQuery}
           onCloseMobile={onCloseMobile}
           readOnly={readOnly}
         />

@@ -16,6 +16,9 @@ import { useNoteSelection } from "@/hooks/use-note-selection";
 import { findNotebookAncestors, findNotebookById, flattenNotebooks } from "@/lib/notebooks";
 import { BatchNoteItem, BatchNoteResult, NoteListItem, NotebookBreadcrumb, TitleDetail } from "@/lib/types";
 import { toast } from "sonner";
+import { Search } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { SEARCH_SYNTAX_HINT } from "@/lib/ui-constants";
 import { noteDisplayTitle } from "@/lib/format";
 import { useWriteState } from "@/hooks/use-write-state";
 import {
@@ -106,6 +109,8 @@ export function NotesPage() {
   const urlQueryParam = searchParams.get("q") ?? "";
   const [prevUrlQuery, setPrevUrlQuery] = useState<string>(urlQueryParam);
   const [searchQuery, setSearchQuery] = useState<string>(urlQueryParam);
+  // Phones: keeps the results' search field while it is being cleared and retyped
+  const [phoneSearchFocused, setPhoneSearchFocused] = useState(false);
   if (urlQueryParam !== prevUrlQuery) {
     setPrevUrlQuery(urlQueryParam);
     setSearchQuery(urlQueryParam);
@@ -638,6 +643,28 @@ export function NotesPage() {
             selectedNoteId ? "hidden md:flex flex-col" : "flex flex-col"
           }`}
         >
+          {/* Phones have no header search field: change the query right above the results (the list below shrinks) */}
+          {(isSearchActive || searchQuery || phoneSearchFocused) && (
+            <div className="md:hidden shrink-0 border-b border-border px-3 py-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => handleSearchChange(e.target.value)}
+                  onFocus={() => setPhoneSearchFocused(true)}
+                  onBlur={() => setPhoneSearchFocused(false)}
+                  // The keyboard's Search key hides the keyboard so the results are visible
+                  onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                  enterKeyHint="search"
+                  placeholder="Search notes..."
+                  title={SEARCH_SYNTAX_HINT}
+                  aria-label="Search notes"
+                  className="h-9 pl-8"
+                />
+              </div>
+            </div>
+          )}
           {isSearchActive ? (
             <SearchResults
               query={debouncedQuery}

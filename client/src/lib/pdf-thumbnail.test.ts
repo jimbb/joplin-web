@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { mockFetch } from "@/test/fetch-mock";
-import { getPdfThumbnail } from "./pdf-thumbnail";
+import { getPdfThumbnail, renderPdfPages } from "./pdf-thumbnail";
 
 const pdfjs = vi.hoisted(() => ({
   GlobalWorkerOptions: { workerSrc: "" },
@@ -58,4 +58,31 @@ it("renders with the no-WASM decoders and at most two PDFs at a time", async () 
   expect(await Promise.all(thumbs)).toEqual(
     Array(3).fill({ url: "blob:page1", pageCount: 3, width: 612, height: 792 })
   );
+});
+
+it("renders every page for the viewer in order and stops once aborted", async () => {
+  let n = 0;
+  URL.createObjectURL = vi.fn(() => `blob:page${++n}`);
+  const all: string[] = [];
+  const allDone = renderPdfPages("d".repeat(32), 390, (url) => all.push(url), new AbortController().signal);
+  await vi.waitFor(() => expect(openDocs).toHaveLength(1));
+  openDocs.shift()!();
+  await allDone;
+  expect(all).toEqual(["blob:page1", "blob:page2", "blob:page3"]);
+
+  const controller = new AbortController();
+  const some: string[] = [];
+  const stopped = renderPdfPages(
+    "e".repeat(32),
+    390,
+    (url) => {
+      some.push(url);
+      controller.abort();
+    },
+    controller.signal
+  );
+  await vi.waitFor(() => expect(openDocs).toHaveLength(1));
+  openDocs.shift()!();
+  await stopped;
+  expect(some).toEqual(["blob:page4"]);
 });
