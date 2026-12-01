@@ -1,18 +1,26 @@
-import { useEffect, useState } from "react";
-import { CheckCircle2, LogIn, WifiOff } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { CheckCircle2, LogIn, RefreshCw, WifiOff, X } from "lucide-react";
 import { useConnectionState, useOnline } from "@/hooks/use-connection";
+import {
+  dismissAppUpdate,
+  getAppUpdateSnapshot,
+  isAppUpdateVisible,
+  subscribeAppUpdate,
+} from "@/lib/app-update";
 import { Button } from "@/components/ui/button";
 
 const BACK_ONLINE_MS = 3000;
 
 /**
  * Slim banner above the main view while the browser is offline, and briefly "Back online" after.
- * Also while a sign-in proxy in front of the app (e.g. Cloudflare Access) wants its login page: only
- * a reload can show it. Unreachable servers (while online) are shown by the sidebar status instead.
+ * Also shown when a sign-in proxy (e.g. Cloudflare Access) needs a reload, or when a newer client
+ * build is deployed so installed PWAs and long-lived tabs can refresh with one click.
  */
 export function ConnectionBanner() {
   const online = useOnline();
   const { signInRedirect } = useConnectionState();
+  const appUpdate = useSyncExternalStore(subscribeAppUpdate, getAppUpdateSnapshot);
+  const showUpdate = isAppUpdateVisible(appUpdate);
   const [showBackOnline, setShowBackOnline] = useState(false);
   // Going online shows "Back online", going offline hides it (adjusted while rendering)
   const [prevOnline, setPrevOnline] = useState(online);
@@ -46,6 +54,22 @@ export function ConnectionBanner() {
         <div className="flex items-center gap-2 px-4 py-1.5 text-xs border-b border-success/30 bg-success/10 text-foreground">
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
           <span>Back online</span>
+        </div>
+      ) : showUpdate ? (
+        <div className="flex items-center gap-2 px-4 py-1.5 text-xs border-b border-primary/30 bg-primary/10 text-foreground">
+          <RefreshCw className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <span className="flex-1 min-w-0">New version available. Refresh to update; unsaved edits are kept.</span>
+          <Button size="sm" variant="outline" className="h-6 px-2 text-xs shrink-0" onClick={() => window.location.reload()}>
+            Refresh
+          </Button>
+          <button
+            type="button"
+            aria-label="Dismiss update notice"
+            onClick={dismissAppUpdate}
+            className="p-0.5 rounded text-muted-foreground hover:text-foreground shrink-0"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
       ) : null}
     </div>

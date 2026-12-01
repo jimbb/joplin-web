@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 // Same image policy as the production server (ALLOW_REMOTE_IMAGES), so remote images in notes
 // behave the same in development. The rest of the production CSP would break Vite's dev tooling.
@@ -13,6 +13,22 @@ const rawVersion = process.env.APP_VERSION?.trim();
 const appVersion = rawVersion && /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(rawVersion) ? rawVersion : "dev";
 const rawSha = process.env.GIT_SHA?.trim().toLowerCase();
 const gitSha = rawSha && /^[0-9a-f]{7,40}$/.test(rawSha) ? rawSha : null;
+const buildId = `${appVersion}-${gitSha ? gitSha.slice(0, 7) : "dev"}-${Date.now().toString(36)}`;
+
+/** Emits dist/version.json (served no-cache) so open PWA tabs can detect new client deploys. */
+function versionManifestPlugin(): Plugin {
+  return {
+    name: "joplin-web-version-manifest",
+    apply: "build",
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "version.json",
+        source: `${JSON.stringify({ version: appVersion, gitSha, buildId })}\n`,
+      });
+    },
+  };
+}
 
 // pdf.js loads its no-WASM decoders by fixed file name from one directory (lib/pdf-thumbnail.ts).
 // assets/ is cached as immutable, so the directory carries the version instead of a file hash.
@@ -22,10 +38,11 @@ const pdfjsVersion = JSON.parse(
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), versionManifestPlugin()],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
     __GIT_SHA__: JSON.stringify(gitSha),
+    __BUILD_ID__: JSON.stringify(buildId),
   },
   build: {
     rollupOptions: {
