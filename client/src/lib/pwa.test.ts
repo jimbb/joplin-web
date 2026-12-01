@@ -92,7 +92,7 @@ describe("service worker (public/sw.js)", () => {
     const cache = { add: vi.fn(async () => undefined) };
     const caches = {
       open: vi.fn(async () => cache),
-      keys: vi.fn(async () => ["joplin-web-offline-v0", "joplin-web-offline-v1", "someone-else"]),
+      keys: vi.fn(async () => ["joplin-web-offline-v1", "joplin-web-offline-v2", "someone-else"]),
       delete: vi.fn(async () => true),
       match: vi.fn(async () => offlinePage),
     };
@@ -130,7 +130,7 @@ describe("service worker (public/sw.js)", () => {
     expect(cache.add).toHaveBeenCalledWith(expect.objectContaining({ url: "/offline.html" }));
     expect(self.skipWaiting).toHaveBeenCalled();
     await dispatchLifecycle(listeners.activate);
-    expect(caches.delete.mock.calls).toEqual([["joplin-web-offline-v0"]]);
+    expect(caches.delete.mock.calls).toEqual([["joplin-web-offline-v1"]]);
   });
 
   it("loads pages from the network, so a sign-in proxy's redirect reaches the browser", async () => {

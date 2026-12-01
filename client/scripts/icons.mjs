@@ -1,7 +1,8 @@
 /**
- * Renders the app icons (PNG) from their SVG sources: public/icon.svg (the favicon, with transparent
- * corners) and scripts/icon-maskable.svg (full-bleed, for maskable icons and the Apple touch icon,
- * which the OS crops into its own shape).
+ * Renders the PWA and Chrome extension icons (PNG) from their SVG sources:
+ * - public/icon.svg (favicon & standard PWA icons, transparent squircle corners)
+ * - scripts/icon-maskable.svg (full-bleed, for maskable icons and Apple touch icon)
+ * - ../extension/icons/icon.svg (Clip to Joplin Web Chrome extension toolbar icons)
  *
  * Run after changing an icon: `npm --prefix client run icons`
  * Uses a locally installed Chrome through Playwright, like the screenshots script.
@@ -19,6 +20,10 @@ const ICONS = [
   { source: "public/icon.svg", size: 512, out: "public/icons/icon-512.png" },
   { source: "scripts/icon-maskable.svg", size: 512, out: "public/icons/icon-maskable-512.png" },
   { source: "scripts/icon-maskable.svg", size: 180, out: "public/apple-touch-icon.png" },
+  { source: "../extension/icons/icon.svg", size: 16, out: "../extension/icons/icon16.png" },
+  { source: "../extension/icons/icon.svg", size: 32, out: "../extension/icons/icon32.png" },
+  { source: "../extension/icons/icon.svg", size: 48, out: "../extension/icons/icon48.png" },
+  { source: "../extension/icons/icon.svg", size: 128, out: "../extension/icons/icon128.png" },
 ];
 
 const browser = await chromium.launch({ channel: process.env.ICONS_CHANNEL || "chrome" });

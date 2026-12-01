@@ -4,7 +4,7 @@
  * Pages always come from the network, never from a cache: a sign-in proxy in front of the app
  * (e.g. Cloudflare Access) must still be able to redirect them to its login page.
  */
-const CACHE = "joplin-web-offline-v1";
+const CACHE = "joplin-web-offline-v2";
 const OFFLINE_PAGE = "/offline.html";
 
 self.addEventListener("install", (event) => {

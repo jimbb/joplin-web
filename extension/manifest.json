@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Clip to Joplin Web",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Clip rendered web pages, adjustable articles, selections, cropped screenshots, and bookmarks into your self-hosted Joplin Web.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzUj5FYRBld1qlcxz/6/0/XyyGnf6KuPuiLJ0qgaic+8mL9thfMjkEo6p1NZ6DzErs2DCiKQTi/a7oFY2Hltrox38+vofhc/t9xZm+Tno3uI+oPHD16o02XKaBrRQuncnb2F1fsN0/MC3EvJwdrtTFxTNUUL2ymEQcLzAtx8zZUX0A5pMTUdBHI+crtsT9/CoeLQbCYDxwjn3xI9aZ2tPsakYbuCajO8nT4L4Abm1+tLYHBA+sqzeo7vrYzdi4mPeV2Glw+HHx1KinFYKBg9qSqTtteIl9fxJ5TT1KJe/i6h1yRxJzfC0VHmhIE/RUXPNaCRVjJv2xrpiNgisxA+liwIDAQAB",
   "permissions": [
