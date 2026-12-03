@@ -556,9 +556,10 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   }
 });
 
+// Context menu items persist across browser restarts, so they are only (re)built in onInstalled;
+// registering here too raced with onInstalled after an update ("duplicate id" errors).
 chrome.runtime.onStartup.addListener(() => {
   configureSidePanelBehavior();
-  registerContextMenus();
 });
 
 if (chrome.commands && chrome.commands.onCommand) {
