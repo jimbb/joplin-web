@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/use-auth";
 import { SEARCH_SYNTAX_HINT } from "@/lib/ui-constants";
 import { NotebookBreadcrumb } from "@/lib/types";
@@ -34,6 +34,8 @@ import {
 
 interface HeaderProps {
   notebookTitle?: string;
+  /** Makes `notebookTitle` a link back to the page's list (e.g. Tasks while a task is open) */
+  notebookTitleHref?: string;
   notebookPath?: NotebookBreadcrumb[];
   noteTitle?: string;
   /** Shows "Search" in the breadcrumb while search results replace the list */
@@ -57,6 +59,7 @@ let searchFocusedAtUnmount = false;
 
 export function Header({
   notebookTitle,
+  notebookTitleHref,
   notebookPath,
   noteTitle,
   isSearchActive = false,
@@ -159,9 +162,16 @@ export function Header({
           ) : notebookTitle ? (
             <div className="flex items-center gap-1.5 shrink-0 text-foreground/80 font-medium">
               <Folder className="h-3.5 w-3.5 text-primary" />
-              <span className="truncate max-w-[140px] sm:max-w-[200px]">
-                {notebookTitle}
-              </span>
+              {notebookTitleHref ? (
+                <Link
+                  to={notebookTitleHref}
+                  className="truncate max-w-[140px] sm:max-w-[200px] hover:text-foreground hover:underline rounded px-0.5"
+                >
+                  {notebookTitle}
+                </Link>
+              ) : (
+                <span className="truncate max-w-[140px] sm:max-w-[200px]">{notebookTitle}</span>
+              )}
             </div>
           ) : (
             <span className="shrink-0 whitespace-nowrap text-foreground/80 font-medium">All Notes</span>

@@ -90,6 +90,7 @@ export function RecentPage() {
   return (
     <AppLayout
       notebookTitle="Recent Notes"
+      notebookTitleHref={selectedNoteId ? (tab === "created" ? "/recent?tab=created" : "/recent") : undefined}
       noteTitle={noteQuery.data?.title}
       searchQuery={headerSearchQuery}
       onSearchChange={(q) => {

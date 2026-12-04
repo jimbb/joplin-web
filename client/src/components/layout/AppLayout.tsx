@@ -19,6 +19,7 @@ interface AppLayoutProps {
   }) => React.ReactNode;
   children: React.ReactNode;
   notebookTitle?: string;
+  notebookTitleHref?: string;
   notebookPath?: NotebookBreadcrumb[];
   noteTitle?: string;
   onSelectNotebook?: (notebookId: string) => void;
@@ -37,6 +38,7 @@ export function AppLayout({
   sidebar,
   children,
   notebookTitle,
+  notebookTitleHref,
   notebookPath,
   noteTitle,
   onSelectNotebook,
@@ -104,6 +106,7 @@ export function AppLayout({
       <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden">
         <Header
           notebookTitle={notebookTitle}
+          notebookTitleHref={notebookTitleHref}
           notebookPath={notebookPath}
           noteTitle={noteTitle}
           isSearchActive={isSearchActive}

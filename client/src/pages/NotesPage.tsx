@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from "react";
-import { useLocation, useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { NoteList } from "@/components/notes/NoteList";
@@ -18,6 +18,7 @@ import { BatchNoteItem, BatchNoteResult, NoteListItem, NotebookBreadcrumb, Title
 import { toast } from "sonner";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { SEARCH_SYNTAX_HINT } from "@/lib/ui-constants";
 import { noteDisplayTitle } from "@/lib/format";
 import { useWriteState } from "@/hooks/use-write-state";
@@ -28,6 +29,7 @@ import {
   useOrganizeStatus,
 } from "@/hooks/use-organize";
 import { getOrganizeRunningJobId } from "@/lib/api";
+import { useTasks } from "@/hooks/use-workspace";
 import { StartOrganizeDialog } from "@/components/organize/StartOrganizeDialog";
 
 /** The list shown in the middle column: everything, one notebook, one tag, the conflicts or the trash */
@@ -170,6 +172,11 @@ export function NotesPage() {
   const { data: notes, isLoading: isLoadingNotes } = notesQuery;
   const noteQuery = useNote(selectedNoteId);
   const { data: fullNote, isLoading: isLoadingNote, error: noteError } = noteQuery;
+  // To-dos live only in Tasks, so a notebook holding just to-dos looks empty here: point there
+  const tasksQuery = useTasks(Boolean(selectedNotebookId) && notes?.length === 0);
+  const notebookTodoCount = selectedNotebookId
+    ? (tasksQuery.data?.todoNotes ?? []).filter((t) => (t.parentId || t.notebookId) === selectedNotebookId).length
+    : 0;
   const searchQueryResult = useSearch(searchQuery);
   const { data: searchResults, isLoading: isLoadingSearch, debouncedQuery } = searchQueryResult;
 
@@ -563,6 +570,11 @@ export function NotesPage() {
     ? { title: "No conflicts", description: "Copies Joplin keeps after a sync conflict appear here." }
     : selectedTagId
     ? { title: "No notes with this tag", description: "Add the tag to a note to see it here." }
+    : selectedNotebookId && notebookTodoCount > 0
+    ? {
+        title: "No notes here",
+        description: `This notebook has ${notebookTodoCount} ${notebookTodoCount === 1 ? "to-do" : "to-dos"}; to-dos live in Tasks.`,
+      }
     : selectedNotebookId
     ? { title: "This notebook is empty", description: "Create a note to get started." }
     : { title: "No notes yet", description: "Create your first note to get started." };
@@ -722,6 +734,13 @@ export function NotesPage() {
               isRetrying={notesQuery.isFetching}
               emptyTitle={emptyState.title}
               emptyDescription={emptyState.description}
+              emptyAction={
+                notebookTodoCount > 0 ? (
+                  <Button asChild variant="outline" size="sm" className="h-8 mt-2">
+                    <Link to={`/tasks?category=${encodeURIComponent(selectedNotebookId ?? "")}`}>Open in Tasks</Link>
+                  </Button>
+                ) : undefined
+              }
               selectedNoteId={selectedNoteId}
               onSelectNote={handleSelectNote}
               // Replace, so Back goes straight to the previous list and note

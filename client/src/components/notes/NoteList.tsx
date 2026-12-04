@@ -78,6 +78,8 @@ interface NoteListProps {
   /** Empty-state text for this list (e.g. "Trash is empty") */
   emptyTitle?: string;
   emptyDescription?: string;
+  /** Extra button under the empty state (e.g. a link to this notebook's tasks) */
+  emptyAction?: React.ReactNode;
   /** Shows the "New" menu when provided */
   onCreateNote?: (isTodo: boolean) => void;
   isCreating?: boolean;
@@ -146,6 +148,7 @@ export function NoteList({
   subtitle,
   emptyTitle = "No notes yet",
   emptyDescription,
+  emptyAction,
   onCreateNote,
   isCreating = false,
   onToggleTodo,
@@ -649,6 +652,7 @@ export function NoteList({
                 </Button>
               )
             )}
+            {!isFiltering && emptyAction}
           </div>
         ) : (
           <div className="space-y-2 pb-6">

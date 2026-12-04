@@ -451,6 +451,36 @@ describe("TasksPage", () => {
     expect(scroller.className).toContain("overflow-x-hidden");
   });
 
+  it("gives the most recently active notebooks the quick category chips, not just the biggest", async () => {
+    const nbs = ["1", "2", "3", "4", "5"].map((c) => ({ id: id(c), title: `NB${c}`, parentId: "", children: [], noteCount: 0 }));
+    // NB1-NB4 hold two old to-dos each; NB5 holds one new to-do
+    const todo = (n: number, nb: number, updatedTime: number) => ({
+      id: id(String.fromCharCode(97 + n)),
+      parentId: nbs[nb].id,
+      title: `Task ${n}`,
+      notebookTitle: nbs[nb].title,
+      notebookPath: nbs[nb].title,
+      todoCompleted: false,
+      todoDue: 0,
+      updatedTime,
+    });
+    mockBaseWorkspace((call) => {
+      if (call.path === "/api/notebooks") return jsonResponse(nbs);
+      if (call.path === "/api/tasks") {
+        return jsonResponse({
+          todoNotes: [0, 1, 2, 3, 4, 5, 6, 7].map((n) => todo(n, n % 4, 1000 + n)).concat(todo(8, 4, 9000)),
+          inlineTasks: [],
+        });
+      }
+      return undefined;
+    });
+
+    renderWithProviders(<TasksPage />, { route: "/tasks" });
+    const categoryBar = await screen.findByRole("group", { name: "Task categories" });
+    await waitFor(() => expect(within(categoryBar).getByRole("button", { name: /^NB5 \(1\)$/ })).toBeTruthy());
+    expect(within(categoryBar).queryByRole("button", { name: /^NB1 / })).toBeNull();
+  });
+
   it("creates, edits, manually assigns, and deletes custom task categories with auto-match rules", async () => {
     const savedNbId = id("5");
     const fbNbId = id("6");
@@ -784,6 +814,21 @@ describe("TasksPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close note view" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/tasks"));
     expect(listPane.className).not.toContain("hidden md:flex");
+
+    // The header's "Tasks" crumb leads back to the list too
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).queryByRole("link", { name: "Tasks" })).toBeNull();
+    fireEvent.click(await screen.findByRole("link", { name: "Phone task" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Phone task" })).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "Tasks" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/tasks"));
+    expect(listPane.className).not.toContain("hidden md:flex");
+
+    // A to-do's notebook chip filters the hub (to-dos aren't listed in notebooks)
+    fireEvent.click(await screen.findByRole("link", { name: "Phone task" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Phone task" })).toBeTruthy();
+    const list = screen.getByTestId("tasks-scroll-container");
+    fireEvent.click(screen.getAllByRole("button", { name: "Inbox" }).find((b) => !list.contains(b) && b.closest("main"))!);
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(`/tasks?category=${inboxNb.id}`));
   });
 
   it("creates a new task in the filtered category's notebook (or default) and opens it with title focused", async () => {

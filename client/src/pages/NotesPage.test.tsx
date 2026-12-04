@@ -271,6 +271,24 @@ describe("NotesPage", () => {
     expect(openLink.getAttribute("href")).toBe(`/tasks/${todoNote.id}`);
   });
 
+  it("points a notebook that holds only to-dos to Tasks", async () => {
+    const aiTodo: Notebook = { id: id("3"), title: "AI To-do", parentId: "", children: [], noteCount: 0 };
+    mockNotesApi((call) => {
+      if (call.path === "/api/notebooks") return jsonResponse([work, personal, aiTodo]);
+      if (call.path === "/api/tasks") {
+        return jsonResponse({
+          todoNotes: [{ ...listItem(fullNote("9", "Check code", aiTodo, "")), notebookTitle: "AI To-do", isTodo: true }],
+          inlineTasks: [],
+        });
+      }
+      return undefined;
+    });
+    renderPage(`/notebooks/${aiTodo.id}`);
+
+    expect(await screen.findByText("This notebook has 1 to-do; to-dos live in Tasks.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open in Tasks" }).getAttribute("href")).toBe(`/tasks?category=${aiTodo.id}`);
+  });
+
   it("shows the empty trash without a create button", async () => {
     mockNotesApi((call) => (call.path === "/api/notebooks/trash" ? jsonResponse([]) : undefined));
     renderPage("/trash");

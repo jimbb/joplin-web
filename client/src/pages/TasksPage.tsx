@@ -130,6 +130,8 @@ interface NotebookCategoryInfo {
   topCategory: string;
   tabCount: number;
   totalCount: number;
+  /** Latest `updatedTime` of a task in the current tab */
+  tabUpdatedTime: number;
   hidden: boolean;
 }
 
@@ -531,12 +533,16 @@ export function TasksPage() {
           topCategory: item.topCategory,
           tabCount: 0,
           totalCount: 0,
+          tabUpdatedTime: 0,
           hidden: hiddenCategories.has(item.notebookCategoryKey),
         };
         nbMap.set(item.notebookCategoryKey, nbInfo);
       }
       nbInfo.totalCount++;
-      if (inTab) nbInfo.tabCount++;
+      if (inTab) {
+        nbInfo.tabCount++;
+        nbInfo.tabUpdatedTime = Math.max(nbInfo.tabUpdatedTime, item.updatedTime);
+      }
     }
 
     const sortedCustom = [...customMap.values()];
@@ -689,7 +695,9 @@ export function TasksPage() {
     }
 
     if (chips.length < QUICK_CATEGORY_LIMIT) {
-      for (const nb of notebookCategories) {
+      // Most recently active first, so a small new notebook isn't buried under big old ones
+      const byActivity = [...notebookCategories].sort((a, b) => b.tabUpdatedTime - a.tabUpdatedTime);
+      for (const nb of byActivity) {
         if (nb.hidden || nb.tabCount <= 0) continue;
         chips.push({
           key: nb.key,
@@ -1250,6 +1258,7 @@ export function TasksPage() {
   return (
     <AppLayout
       notebookTitle="Tasks"
+      notebookTitleHref={selectedNoteId ? tasksUrl(null) : undefined}
       noteTitle={noteQuery.data ? noteDisplayTitle(noteQuery.data) : undefined}
       searchQuery={headerSearch}
       onSearchChange={(q) => {
@@ -2030,7 +2039,10 @@ export function TasksPage() {
             isRetrying={noteQuery.isFetching}
             onNoteSaved={() => void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY })}
             onTagClick={(tagId) => navigate(`/notes?tag=${encodeURIComponent(tagId)}`)}
-            onNotebookClick={(nbId) => navigate(`/notebooks/${nbId}`)}
+            // To-dos aren't listed in notebooks, so a to-do's notebook chip filters the hub instead
+            onNotebookClick={(nbId) =>
+              noteQuery.data?.isTodo ? navigate(`/tasks?category=${encodeURIComponent(nbId)}`) : navigate(`/notebooks/${nbId}`)
+            }
             onOpenNote={(id) => navigate(`/notes/${id}`)}
             onClose={handleCloseTask}
             onRemoved={handleTaskRemoved}
