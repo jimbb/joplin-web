@@ -43,6 +43,7 @@ Origin check (`server/src/middleware/origin-check.ts`), helmet and rate limiting
 | AI ask / organize | `server/src/services/ask-ai.ts`, `server/src/services/organizer.ts`, `server/src/routes/{ask,organize}.ts` | signed in; calls `AI_BASE_URL` |
 | OCR | `server/src/services/ocr-bridge.ts` | calls the configured OCR service |
 | 2FA and preferences | `server/src/services/{totp,two-factor-store,preferences-store,auth-cookies}.ts`, `server/src/routes/{two-factor,preferences}.ts` | signed in |
+| iOS share inbox | `server/src/routes/inbox.ts`, `server/src/services/multipart.ts`, `server/src/services/two-factor-store.ts` | `POST /api/inbox` (personal `jw_...` Bearer token only; cookies ignored); token management on `/api/auth/share-tokens` (signed in + step-up) |
 
 Extra assets: TOTP secrets and recovery codes, the email-ingest webhook secret and service-account password, AI and OCR endpoint keys.
 Extra attackers: the pages the clipper fetches; senders of email that reaches the ingest webhook; note or page text that tries to steer the AI (prompt injection).
@@ -51,7 +52,7 @@ Extra attackers: the pages the clipper fetches; senders of email that reaches th
 - **Webhook auth (CWE-306):** `/email` stays off (404) unless the secret and service account are set, and checks the secret with `verifySecret`.
 - **AI output is data (CWE-1427):** organize jobs only propose changes; nothing changes until `POST /api/organize/jobs/:id/apply`, and `/undo` reverts it. AI text is rendered through the same sanitiser as notes.
 - **2FA (CWE-287/307):** TOTP codes are single-use (`lastUsedStep`), a pending 2FA login allows 5 attempts then locks, and login routes are rate-limited; the 2FA and preferences stores are written atomically with mode 0600 in a 0700 directory.
-- **CSRF (CWE-352):** the new `/api/` routers sit behind the same `createOriginCheck`.
+- **CSRF (CWE-352):** the new `/api/` routers sit behind the same `createOriginCheck`. `POST /api/inbox` is exempt because it authenticates solely via `Authorization: Bearer jw_...` and ignores all cookies; `jw_...` tokens are rejected on every other route before reaching Joplin Server.
 
 ## Out of scope / accepted risk
 None stated by the owner.
