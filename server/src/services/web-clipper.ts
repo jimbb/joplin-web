@@ -580,6 +580,31 @@ async function embedRemoteImagesAndConvert(
   };
 }
 
+/**
+ * Extracts readable article Markdown from an HTML document, optionally downloading public
+ * remote images through SSRF checks into Joplin attachments and rewriting `<img src>` to `:/id`.
+ */
+export async function clipHtmlDocument(
+  html: string,
+  pageUrl: string,
+  deps: { dnsLookup?: DnsLookupFn; fetchFn?: FetchRemoteFn; uploadImage?: UploadClipImageFn } = {}
+): Promise<ClippedArticle> {
+  const extracted = extractArticleFromHtml(html, pageUrl);
+  if (deps.uploadImage && extracted.contentHtml) {
+    const { markdown, skippedImages } = await embedRemoteImagesAndConvert(
+      extracted.contentHtml,
+      deps.uploadImage,
+      { dnsLookup: deps.dnsLookup, fetchFn: deps.fetchFn }
+    );
+    return {
+      ...extracted,
+      markdown,
+      skippedImages,
+    };
+  }
+  return extracted;
+}
+
 export async function fetchAndClipUrl(
   rawUrl: string,
   deps: { dnsLookup?: DnsLookupFn; fetchFn?: FetchRemoteFn; uploadImage?: UploadClipImageFn } = {}
@@ -630,20 +655,11 @@ export async function fetchAndClipUrl(
         const host = currentUrl.hostname;
         return { url: currentUrl.toString(), title: host, markdown: text.trim() };
       }
-      const extracted = extractArticleFromHtml(text, currentUrl.toString());
-      if (deps.uploadImage && extracted.contentHtml) {
-        const { markdown, skippedImages } = await embedRemoteImagesAndConvert(
-          extracted.contentHtml,
-          deps.uploadImage,
-          { dnsLookup, fetchFn }
-        );
-        return {
-          ...extracted,
-          markdown,
-          skippedImages,
-        };
-      }
-      return extracted;
+      return clipHtmlDocument(text, currentUrl.toString(), {
+        dnsLookup,
+        fetchFn,
+        uploadImage: deps.uploadImage,
+      });
     }
 
     throw new WriteValidationError('Redirect limit exceeded', 400);

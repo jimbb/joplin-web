@@ -68,6 +68,8 @@ export function createOriginCheck(
 
   return (req: Request, res: Response, next: NextFunction): void => {
     if (SAFE_METHODS.has(req.method)) return next();
+    // POST /api/inbox authenticates exclusively with Authorization: Bearer jw_... and never reads cookies
+    if (req.path === '/inbox' || req.path === '/inbox/') return next();
 
     const origin = req.headers.origin;
     if (origin === undefined) {

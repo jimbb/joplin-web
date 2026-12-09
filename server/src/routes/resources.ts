@@ -13,12 +13,15 @@ router.use(requireAuth);
 /** Largest attachment accepted for upload */
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
-const MIME_BY_EXTENSION: Record<string, string> = {
+export const MIME_BY_EXTENSION: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   gif: 'image/gif',
   webp: 'image/webp',
+  avif: 'image/avif',
+  heic: 'image/heic',
+  heif: 'image/heif',
   svg: 'image/svg+xml',
   bmp: 'image/bmp',
   pdf: 'application/pdf',
@@ -38,6 +41,31 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   mov: 'video/quicktime',
   mkv: 'video/x-matroska',
 };
+
+/** Sanitizes an attachment filename for safe storage as a Joplin resource title. */
+export function sanitizeAttachmentName(rawName: string | undefined | null, fallback = 'file'): string {
+  const cleaned = (rawName ?? '')
+    .replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[\\/]/g, '_')
+    .trim()
+    .slice(0, 255);
+  return cleaned || fallback;
+}
+
+/** Resolves an attachment's MIME type from the provided Content-Type header, file extension, or magic bytes. */
+export function resolveAttachmentMime(
+  name: string,
+  typeHeader: string | string[] | undefined,
+  data: Buffer
+): string {
+  const extension = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
+  const rawType = typeof typeHeader === 'string' ? typeHeader : Array.isArray(typeHeader) ? typeHeader[0] : '';
+  const headerType = (rawType || '').split(';')[0].trim().toLowerCase();
+  const validHeaderType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(headerType) ? headerType : '';
+  return validHeaderType && validHeaderType !== 'application/octet-stream'
+    ? validHeaderType
+    : MIME_BY_EXTENSION[extension] || detectMimeType(data) || 'application/octet-stream';
+}
 
 /**
  * POST /api/resources
@@ -65,17 +93,8 @@ router.post(
         name = rawName;
       }
     }
-    name = name.replace(/[\\/]/g, '_').slice(0, 255);
-
-    // Prefer a known type for the extension over a generic one from the browser
-    const extension = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
-    const typeHeader = req.headers['x-file-type'];
-    const headerType = (typeof typeHeader === 'string' ? typeHeader : '').split(';')[0].trim().toLowerCase();
-    const validHeaderType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(headerType) ? headerType : '';
-    const mime =
-      validHeaderType && validHeaderType !== 'application/octet-stream'
-        ? validHeaderType
-        : MIME_BY_EXTENSION[extension] || detectMimeType(data) || 'application/octet-stream';
+    name = sanitizeAttachmentName(name);
+    const mime = resolveAttachmentMime(name, req.headers['x-file-type'], data);
 
     const resource = await noteWriter.createResource(req.sessionId!, { name, mime, data });
     const ocrOutcome = await ocrBridgeService.uploadAndMaybeWait(req.sessionId!, resource.id, {
@@ -111,7 +130,7 @@ router.post('/:id/ocr', async (req, res) => {
 /**
  * Detects MIME type from buffer magic numbers when Joplin Server returns octet-stream
  */
-function detectMimeType(buffer: Buffer): string | null {
+export function detectMimeType(buffer: Buffer): string | null {
   if (buffer.length >= 4) {
     // PNG: 89 50 4E 47
     if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {

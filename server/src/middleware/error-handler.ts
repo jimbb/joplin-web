@@ -30,6 +30,24 @@ export function errorHandler(err: unknown, req: Request, res: Response, next: Ne
   respond(err, req, res).catch(next);
 }
 
+function isInboxRequest(req: Request): boolean {
+  const pathname = (req.originalUrl || req.url || '').split('?')[0].replace(/\/+$/, '');
+  return pathname === '/api/inbox';
+}
+
+function withInboxMessage(
+  req: Request,
+  body: Record<string, unknown>,
+  inboxMessage?: string
+): Record<string, unknown> {
+  if (!isInboxRequest(req)) return body;
+  const fallback =
+    typeof body.error === 'string' && body.error
+      ? `Not saved: ${body.error.charAt(0).toLowerCase()}${body.error.slice(1)}`
+      : 'Not saved: server error';
+  return { ...body, message: inboxMessage ?? fallback };
+}
+
 async function respond(err: unknown, req: Request, res: Response): Promise<void> {
   console.error('[ErrorHandler] Unhandled error:', err);
 
@@ -47,13 +65,25 @@ async function respond(err: unknown, req: Request, res: Response): Promise<void>
         !getHeaderSessionToken(req) &&
         Boolean(req.appConfig?.cacheDir) &&
         readRememberCookies(req).length === 1;
-      res.status(401).json({
-        error: 'Unauthorized: Session has expired or is invalid',
-        status: 401,
-        ...(retryable ? { retryable: true } : {}),
-      });
+      res.status(401).json(
+        withInboxMessage(
+          req,
+          {
+            error: 'Unauthorized: Session has expired or is invalid',
+            status: 401,
+            ...(retryable ? { retryable: true } : {}),
+          },
+          'Not saved: session expired or invalid'
+        )
+      );
     } else {
-      res.status(403).json({ error: 'Joplin Server refused this request', status: 403 });
+      res.status(403).json(
+        withInboxMessage(
+          req,
+          { error: 'Joplin Server refused this request', status: 403 },
+          'Not saved: Joplin Server refused this request'
+        )
+      );
     }
     return;
   }
@@ -61,8 +91,10 @@ async function respond(err: unknown, req: Request, res: Response): Promise<void>
   if ((err as { type?: string })?.type === 'entity.too.large') {
     const message = req.originalUrl.startsWith('/api/clip')
       ? 'Clipped content exceeds the 10 MB size limit'
-      : 'The file is too large to upload';
-    res.status(413).json({ error: message });
+      : isInboxRequest(req)
+        ? 'Upload exceeds the 25 MB size limit'
+        : 'The file is too large to upload';
+    res.status(413).json(withInboxMessage(req, { error: message }, 'Not saved: file is too large (max 25 MB)'));
     return;
   }
 
@@ -77,18 +109,22 @@ async function respond(err: unknown, req: Request, res: Response): Promise<void>
     const body: Record<string, unknown> = { error: message, status: err.status };
     // Conflicts carry the current version of the note for the client's conflict dialog
     if (err.status === 409) body.details = err.details;
-    res.status(err.status).json(body);
+    res.status(err.status).json(withInboxMessage(req, body));
     return;
   }
 
   // Client errors raised by body parsers etc. (malformed JSON, unsupported encoding, ...)
   const status = (err as { status?: unknown; statusCode?: unknown })?.status ?? (err as { statusCode?: unknown })?.statusCode;
   if (typeof status === 'number' && status >= 400 && status < 500) {
-    res.status(status).json({ error: 'Invalid request' });
+    res.status(status).json(withInboxMessage(req, { error: 'Invalid request' }, 'Not saved: invalid request'));
     return;
   }
 
-  res.status(500).json({
-    error: 'An unexpected internal error occurred',
-  });
+  res.status(500).json(
+    withInboxMessage(
+      req,
+      { error: 'An unexpected internal error occurred' },
+      'Not saved: server error'
+    )
+  );
 }

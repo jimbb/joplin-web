@@ -24,7 +24,7 @@ function firstWritableNotebookId(notebooks: Notebook[]): string | null {
   return null;
 }
 
-function flattenNotebooks(notebooks: Notebook[]): Notebook[] {
+export function flattenNotebooks(notebooks: Notebook[]): Notebook[] {
   const out: Notebook[] = [];
   const walk = (list: Notebook[]) => {
     for (const nb of list) {
@@ -34,6 +34,26 @@ function flattenNotebooks(notebooks: Notebook[]): Notebook[] {
   };
   walk(notebooks);
   return out;
+}
+
+/**
+ * Finds a notebook by 32-hex id or exact title (preferring an exact case match, then
+ * case-insensitive match). Encrypted notebooks are returned so callers can distinguish
+ * a 422 encrypted refusal from a 404 not found.
+ */
+export function findNotebookByIdOrTitle(notebooks: Notebook[], selector: string): Notebook | null {
+  const trimmed = selector.trim();
+  if (!trimmed) return null;
+  const flat = flattenNotebooks(notebooks);
+  if (/^[0-9a-f]{32}$/.test(trimmed)) {
+    return flat.find((n) => n.id === trimmed) ?? null;
+  }
+  const exactWritable = flat.find((n) => !n.encrypted && n.title.trim() === trimmed);
+  if (exactWritable) return exactWritable;
+  const lower = trimmed.toLowerCase();
+  const ciWritable = flat.find((n) => !n.encrypted && n.title.trim().toLowerCase() === lower);
+  if (ciWritable) return ciWritable;
+  return flat.find((n) => n.title.trim().toLowerCase() === lower) ?? null;
 }
 
 export function findInboxOrDefaultNotebookId(notebooks: Notebook[], configuredId: string | null): string | null {
@@ -65,19 +85,19 @@ async function resolveClipNotebookId(sessionId: string, parentId: unknown): Prom
   return fallback;
 }
 
-function buildSourceBannerMarkdown(url: string, byline?: string): string {
+export function buildSourceBannerMarkdown(url: string, byline?: string): string {
   const bits = [`Clipped from ${url}`];
   if (byline) bits.push(`by ${byline}`);
   return `> ${bits.join(' · ')}`;
 }
 
-function buildSourceBannerHtml(url: string, byline?: string): string {
+export function buildSourceBannerHtml(url: string, byline?: string): string {
   const safeUrl = escapeHtml(url);
   const bylinePart = byline ? ` &middot; by ${escapeHtml(byline)}` : '';
   return `<blockquote>Clipped from <a href="${safeUrl}">${safeUrl}</a>${bylinePart}</blockquote>`;
 }
 
-function parseClipSourceUrl(rawUrl: unknown): string {
+export function parseClipSourceUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     throw new WriteValidationError('url is required', 400);
   }
@@ -93,14 +113,42 @@ function parseClipSourceUrl(rawUrl: unknown): string {
   return parsed.toString();
 }
 
-async function saveClippedNote(
+/**
+ * Normalizes a tag list from either a string array or a comma-separated string, deduplicated
+ * case-insensitively and capped at 10 tags.
+ */
+export function parseClipTags(rawTags: unknown): string[] {
+  const items: string[] = [];
+  if (Array.isArray(rawTags)) {
+    for (const entry of rawTags) {
+      if (typeof entry === 'string' && entry.trim()) items.push(entry.trim());
+    }
+  } else if (typeof rawTags === 'string' && rawTags.trim()) {
+    for (const part of rawTags.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) items.push(trimmed);
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const tag of items) {
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+export async function saveClippedNote(
   sessionId: string,
   input: {
     title: string;
     body: string;
     parentId: string;
     tags?: unknown;
-    sourceUrl: string;
+    sourceUrl?: string;
     author?: string;
     markupLanguage?: 1 | 2;
   }
@@ -114,12 +162,8 @@ async function saveClippedNote(
     markupLanguage: input.markupLanguage,
   });
 
-  if (Array.isArray(input.tags)) {
-    for (const rawTag of input.tags.slice(0, 10)) {
-      if (typeof rawTag === 'string' && rawTag.trim()) {
-        note = await noteWriter.addTagToNote(sessionId, note.id, rawTag.trim());
-      }
-    }
+  for (const tag of parseClipTags(input.tags)) {
+    note = await noteWriter.addTagToNote(sessionId, note.id, tag);
   }
 
   return note;

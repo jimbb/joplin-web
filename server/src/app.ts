@@ -7,7 +7,7 @@ import helmet from 'helmet';
 import path from 'path';
 
 import type { AppConfig } from './config.js';
-import { createAppAuthState } from './middleware/auth.js';
+import { createAppAuthState, evictShareTokenSessions } from './middleware/auth.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { createOriginCheck } from './middleware/origin-check.js';
 import { requestLogger } from './middleware/request-logger.js';
@@ -15,7 +15,8 @@ import { accountRouter } from './routes/account.js';
 import { askRouter } from './routes/ask.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createClipRouter, createEmailWebhookRouter } from './routes/clip.js';
-import type { fetchAndClipUrl } from './services/web-clipper.js';
+import { createInboxRouter } from './routes/inbox.js';
+import type { clipHtmlDocument, fetchAndClipUrl } from './services/web-clipper.js';
 import { notebooksRouter } from './routes/notebooks.js';
 import { notesRouter } from './routes/notes.js';
 import { createOrganizeRouter } from './routes/organize.js';
@@ -66,6 +67,7 @@ export function createApp(
   deps: {
     organizer?: OrganizerService;
     fetchClip?: typeof fetchAndClipUrl;
+    clipHtml?: typeof clipHtmlDocument;
     scanStatus?: ScanStatusService;
   } = {}
 ): Express {
@@ -73,15 +75,17 @@ export function createApp(
   if (organizer.isEnabled()) {
     organizer.resumeFromDiskOnStartup();
   }
+  const authState = createAppAuthState();
   // Every signed-in session joins its user's shared note cache (CACHE_DIR), whichever login path it took
-  const twoFactorStore = new TwoFactorStore(config.cacheDir, (sessionId, userId) =>
-    noteCache.bindSession(sessionId, userId)
+  const twoFactorStore = new TwoFactorStore(
+    config.cacheDir,
+    (sessionId, userId) => noteCache.bindSession(sessionId, userId),
+    (revokedHashes) => evictShareTokenSessions(authState, revokedHashes)
   );
   if (config.require2fa) {
     twoFactorStore.ensureAuthDir();
   }
   const preferencesStore = new PreferencesStore(config.cacheDir);
-  const authState = createAppAuthState();
 
   const app = express();
 
@@ -124,7 +128,13 @@ export function createApp(
     max: config.rateLimitMax, // Requests per client address and window (RATE_LIMIT_MAX, default 1000)
     standardHeaders: true,
     legacyHeaders: false,
-    message: { error: 'Too many requests from this IP, please try again later.' },
+    message: (req: Request) =>
+      req.path === '/inbox' || req.path === '/inbox/'
+        ? {
+            error: 'Too many requests from this IP, please try again later.',
+            message: 'Not saved: too many requests, try again later',
+          }
+        : { error: 'Too many requests from this IP, please try again later.' },
   });
   app.use('/api/', generalLimiter);
 
@@ -148,6 +158,7 @@ export function createApp(
   });
   app.use('/api/auth/2fa', twoFactorLimiter);
   app.use('/api/auth/remembered', twoFactorLimiter);
+  app.use('/api/auth/share-tokens', twoFactorLimiter);
 
   // CSRF protection for cookie-authenticated writes
   app.use('/api/', createOriginCheck(config));
@@ -202,6 +213,13 @@ export function createApp(
     )
   );
   app.use('/api/resources', resourcesRouter);
+  app.use(
+    '/api/inbox',
+    createInboxRouter(config, twoFactorStore, authState, {
+      fetchClip: deps.fetchClip,
+      clipHtml: deps.clipHtml,
+    })
+  );
   app.use('/api', createClipRouter({ fetchClip: deps.fetchClip }));
 
   // Serve frontend static assets if available (production mode)
