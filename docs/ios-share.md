@@ -18,7 +18,7 @@ iOS Safari does not support the Web Share Target API, so Joplin Web exposes a de
 ### Security properties
 
 - **Inbox-only scope:** A `jw_…` token can only create new notes through `POST /api/inbox`. Every other `/api/*` route rejects it immediately with `401`.
-- **No cookies / no CSRF surface:** `POST /api/inbox` ignores browser cookies and `X-API-AUTH`; it only reads `Authorization: Bearer jw_…`.
+- **No cookies / no browser origin:** `POST /api/inbox` ignores browser cookies and `X-API-AUTH`; it only reads `Authorization: Bearer jw_…` and rejects requests carrying an `Origin` header or a `Sec-Fetch-Site` other than `none` up front with `403`.
 - **Split-key storage:** Only a SHA-256 hash and your credentials encrypted with AES-256-GCM under a key derived from the token itself are stored in `CACHE_DIR/auth/share-tokens.json` (`0600`). The server alone cannot decrypt your Joplin password without the token from your phone.
 - **Revocation:** You can hold up to 10 tokens per user and revoke any token individually in **Security**. Revoking all trusted devices or changing 2FA factors revokes all share tokens too. Logging out of a single browser does **not** revoke your share tokens. If you change your Joplin Server password, recreate the token in **Security**.
 
@@ -32,12 +32,13 @@ iOS Safari does not support the Web Share Target API, so Joplin Web exposes a de
 Authorization: Bearer jw_<43-char base64url>
 ```
 
-Failed token attempts (`401`) are rate-limited per IP (`AUTH_RATE_LIMIT_MAX` per 15 minutes, default `30`).
+Failed lookups/decrypts for well-formed `jw_…` tokens are rate-limited per IP (`AUTH_RATE_LIMIT_MAX` per 15 minutes, default `30`). Browser requests (`Origin` or `Sec-Fetch-Site` other than `none`) are rejected up front with `403` before hitting the rate limiter.
 
 ### Content types & size limits
 
 - `multipart/form-data` (up to **25 MB**, matching `POST /api/resources`) — standard for iOS Shortcuts **Get Contents of URL** with **Request Body: Form**.
 - `application/json` (up to **10 MB**) — convenient for rendered Safari HTML captures or scripts.
+- Individual text fields are capped at **5 MB** for `html` (and 25,000 DOM elements) and **1 MB** for every other text field (`413` with `message`).
 
 ### Fields
 
