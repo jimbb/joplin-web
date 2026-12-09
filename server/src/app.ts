@@ -68,6 +68,8 @@ export function createApp(
     organizer?: OrganizerService;
     fetchClip?: typeof fetchAndClipUrl;
     clipHtml?: typeof clipHtmlDocument;
+    inboxSessionTtlMs?: number;
+    inboxNow?: () => number;
     scanStatus?: ScanStatusService;
   } = {}
 ): Express {
@@ -218,6 +220,8 @@ export function createApp(
     createInboxRouter(config, twoFactorStore, authState, {
       fetchClip: deps.fetchClip,
       clipHtml: deps.clipHtml,
+      sessionTtlMs: deps.inboxSessionTtlMs,
+      now: deps.inboxNow,
     })
   );
   app.use('/api', createClipRouter({ fetchClip: deps.fetchClip }));

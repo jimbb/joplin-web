@@ -33,11 +33,12 @@ import {
   parseRememberCookie,
   prepareRememberEntry,
   recordFailedSecondFactor,
+  ShareTokenCreateAbortedError,
   ShareTokenLimitError,
   type TwoFactorMethod,
   TwoFactorStore,
 } from '../services/two-factor-store.js';
-import { createTwoFactorRouter, requireStepUpSession } from './two-factor.js';
+import { createTwoFactorRouter, isStepUpFresh, requireStepUpSession } from './two-factor.js';
 
 export { sessionCookie };
 
@@ -499,6 +500,7 @@ export function createAuthRouter(
     }
 
     const cleanName = name.trim().slice(0, 64);
+    const expectedRevocationGen = activeStore.getShareTokenRevocationGen(ctx.userId);
     if (activeStore.countShareTokensForUser(ctx.userId) >= MAX_SHARE_TOKENS_PER_USER) {
       res.status(400).json({
         error: `Maximum of ${MAX_SHARE_TOKENS_PER_USER} share tokens reached. Revoke an unused token first.`,
@@ -534,6 +536,24 @@ export function createAuthRouter(
         email,
         password,
         name: cleanName,
+        expectedRevocationGen,
+        validateBeforeWrite: () => {
+          const liveSession = activeStore.getSession(ctx.sessionId);
+          if (!liveSession || liveSession.userId !== ctx.userId || !liveSession.twoFactorPassed) {
+            throw new ShareTokenCreateAbortedError(
+              'Unauthorized: Session has expired or was revoked.',
+              401
+            );
+          }
+          const liveRecord = activeStore.getUserRecord(ctx.userId);
+          if (hasPrimaryFactor(liveRecord) && !isStepUpFresh(activeStore, ctx.sessionId).valid) {
+            throw new ShareTokenCreateAbortedError(
+              'Please verify your identity with a second factor to make security changes.',
+              403,
+              { stepUpRequired: true, methods: getEnrolledMethods(liveRecord) }
+            );
+          }
+        },
       });
       res.status(201).json({
         token: created.token,
@@ -545,6 +565,10 @@ export function createAuthRouter(
         },
       });
     } catch (err) {
+      if (err instanceof ShareTokenCreateAbortedError) {
+        res.status(err.status).json({ error: err.message, ...(err.details ?? {}) });
+        return;
+      }
       if (err instanceof ShareTokenLimitError) {
         res.status(400).json({ error: err.message });
         return;

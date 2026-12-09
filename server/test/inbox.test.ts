@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import type { Server } from 'node:http';
+import http, { type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -125,7 +125,12 @@ after(async () => {
 
 async function startInboxApp(
   overrides: Partial<AppConfig> = {},
-  deps: { fetchClip?: typeof fetchAndClipUrl; clipHtml?: typeof clipHtmlDocument } = {}
+  deps: {
+    fetchClip?: typeof fetchAndClipUrl;
+    clipHtml?: typeof clipHtmlDocument;
+    inboxSessionTtlMs?: number;
+    inboxNow?: () => number;
+  } = {}
 ): Promise<{ baseUrl: string; cacheDir: string | null }> {
   const cacheDir =
     overrides.cacheDir === undefined
@@ -463,8 +468,9 @@ describe('POST /api/inbox auth scoping, rate limiting, and session resilience', 
       jar,
       json: { text: 'Cookie attempt with origin' },
     });
-    assert.equal(cookieOnlyWithOrigin.status, 401);
+    assert.equal(cookieOnlyWithOrigin.status, 403);
     assert.match(cookieOnlyWithOrigin.data.message, /^Not saved:/);
+    assert.ok(cookieOnlyWithOrigin.data.error);
 
     // X-API-AUTH is not accepted on /api/inbox; real Joplin session in Bearer is also rejected
     const xApiAuth = await req(baseUrl, '/api/inbox', {
@@ -542,7 +548,8 @@ describe('POST /api/inbox auth scoping, rate limiting, and session resilience', 
       assert.equal(r4.status, 201);
       assert.equal(createCalls, 2, 'transparently opened a fresh Joplin session after expiry');
 
-      // Password changed in Joplin + expired session -> clear 401 message saying token needs to be recreated
+      // Password changed in Joplin + expired session -> clear 401 message saying token needs to be recreated,
+      // and token is NOT deleted (a transient 401 must not destroy the user's token)
       for (const sess of [...mock.sessions]) {
         if (sess !== browserSession) mock.sessions.delete(sess);
       }
@@ -555,24 +562,118 @@ describe('POST /api/inbox auth scoping, rate limiting, and session resilience', 
       assert.equal(r5.status, 401);
       assert.match(r5.data.error, /recreated/i);
       assert.match(r5.data.message, /^Not saved:.*recreated/i);
+
+      // Token still exists and works again if the upstream 401 was transient
+      const listAfterTransient = await req(baseUrl, '/api/auth/share-tokens', { jar });
+      assert.equal(listAfterTransient.data.tokens.some((t: any) => t.id === id), true);
+      mock.setPassword(DEMO_PASSWORD);
+      const r6 = await req(baseUrl, '/api/inbox', {
+        method: 'POST',
+        bearer: token,
+        json: { text: 'Recovers after transient 401' },
+      });
+      assert.equal(r6.status, 201);
     } finally {
       mock.onCreateSession = null;
       mock.setPassword(DEMO_PASSWORD);
     }
   });
 
-  test('rate limits failed token attempts per IP with 429 + message while not counting valid saves', async () => {
+  test('rotates cached upstream token session after 1-hour TTL', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const { baseUrl } = await startInboxApp({}, { inboxNow: () => fakeNow });
+    const jar = await loginBrowser(baseUrl);
+    const { token } = await createTokenViaApi(baseUrl, jar, 'TTL iPhone');
+
+    let createCalls = 0;
+    mock.onCreateSession = () => {
+      createCalls += 1;
+    };
+    try {
+      const r1 = await req(baseUrl, '/api/inbox', { method: 'POST', bearer: token, json: { text: 'At t=0' } });
+      assert.equal(r1.status, 201);
+      assert.equal(createCalls, 1);
+
+      // 59 minutes later -> still reuses cached upstream session
+      fakeNow += 59 * 60 * 1000;
+      const r2 = await req(baseUrl, '/api/inbox', { method: 'POST', bearer: token, json: { text: 'At t=59m' } });
+      assert.equal(r2.status, 201);
+      assert.equal(createCalls, 1);
+
+      // Past 1 hour -> forces a fresh upstream login with stored credentials
+      fakeNow += 2 * 60 * 1000;
+      const r3 = await req(baseUrl, '/api/inbox', { method: 'POST', bearer: token, json: { text: 'At t=61m' } });
+      assert.equal(r3.status, 201);
+      assert.equal(createCalls, 2);
+    } finally {
+      mock.onCreateSession = null;
+    }
+  });
+
+  test('rejects browser Origin and non-none Sec-Fetch-Site up front (403) and only counts well-formed failed jw_ tokens toward rate limit', async () => {
     const { baseUrl } = await startInboxApp({ authRateLimitMax: 3 });
     const jar = await loginBrowser(baseUrl);
     const { token } = await createTokenViaApi(baseUrl, jar, 'Rate Test');
 
-    // Valid requests do not count toward the failed-token limit
+    // Browser-initiated requests (Origin or Sec-Fetch-Site != none) are rejected 403 BEFORE rate limiter
+    for (let i = 0; i < 5; i++) {
+      const withOrigin = await req(baseUrl, '/api/inbox', {
+        method: 'POST',
+        headers: { Origin: 'https://evil.example' },
+        bearer: token,
+        json: { text: 'Evil page' },
+      });
+      assert.equal(withOrigin.status, 403);
+      assert.ok(withOrigin.data.error);
+      assert.match(withOrigin.data.message, /^Not saved:/);
+
+      const withCrossSite = await req(baseUrl, '/api/inbox', {
+        method: 'POST',
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+        bearer: token,
+        json: { text: 'Cross-site' },
+      });
+      assert.equal(withCrossSite.status, 403);
+      assert.match(withCrossSite.data.message, /^Not saved:/);
+    }
+
+    const withSameOrigin = await req(baseUrl, '/api/inbox', {
+      method: 'POST',
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+      bearer: token,
+      json: { text: 'Same-origin' },
+    });
+    assert.equal(withSameOrigin.status, 403);
+    assert.match(withSameOrigin.data.message, /^Not saved:/);
+
+    // Sec-Fetch-Site: none (without Origin) is allowed
+    const withNone = await req(baseUrl, '/api/inbox', {
+      method: 'POST',
+      headers: { 'Sec-Fetch-Site': 'none' },
+      bearer: token,
+      json: { text: 'Allowed with Sec-Fetch-Site: none' },
+    });
+    assert.equal(withNone.status, 201);
+
+    // Missing or malformed tokens must NOT consume the failed-attempt quota
+    for (let i = 0; i < 5; i++) {
+      const missing = await req(baseUrl, '/api/inbox', { method: 'POST', json: { text: 'Missing' } });
+      assert.equal(missing.status, 401);
+      const malformed = await req(baseUrl, '/api/inbox', {
+        method: 'POST',
+        bearer: 'not-a-valid-jw-token',
+        json: { text: 'Malformed' },
+      });
+      assert.equal(malformed.status, 401);
+    }
+
+    // Valid requests still work and do not count toward the failed-token limit
     for (let i = 0; i < 4; i++) {
       const ok = await req(baseUrl, '/api/inbox', { method: 'POST', bearer: token, json: { text: `Valid ${i}` } });
       assert.equal(ok.status, 201);
     }
 
-    // 3 bad tokens -> 401 each; 4th -> 429 with error + message
+    // 3 well-formed unknown jw_ tokens -> 401 each; 4th -> 429 with error + message
     const badToken = `jw_${randomBytes(32).toString('base64url')}`;
     for (let i = 0; i < 3; i++) {
       const bad = await req(baseUrl, '/api/inbox', { method: 'POST', bearer: badToken, json: { text: 'Nope' } });
@@ -583,6 +684,79 @@ describe('POST /api/inbox auth scoping, rate limiting, and session resilience', 
     assert.equal(limited.status, 429);
     assert.ok(limited.data.error);
     assert.match(limited.data.message, /^Not saved:/);
+  });
+
+  test('prevents create-after-revoke race when revoke-all or logout runs during password verification', async () => {
+    const { baseUrl } = await startInboxApp();
+    const jar1 = await loginBrowser(baseUrl);
+    const jar2 = await loginBrowser(baseUrl);
+
+    // Sub-case A: revoke-all trusted devices runs while POST /api/auth/share-tokens awaits createSession
+    let releaseGate!: () => void;
+    let gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    let enteredResolve!: () => void;
+    let entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    mock.onCreateSession = async () => {
+      enteredResolve();
+      await gate;
+    };
+
+    try {
+      const createPromise = req(baseUrl, '/api/auth/share-tokens', {
+        method: 'POST',
+        headers: { Origin: baseUrl },
+        jar: jar1,
+        json: { name: 'Raced Token A', password: DEMO_PASSWORD },
+      });
+      await entered;
+
+      const revokeAllRes = await req(baseUrl, '/api/auth/2fa/trusted-devices', {
+        method: 'DELETE',
+        headers: { Origin: baseUrl },
+        jar: jar2,
+      });
+      assert.equal(revokeAllRes.status, 200);
+      releaseGate();
+
+      const createRes = await createPromise;
+      assert.equal(createRes.status, 409);
+      const listAfterRevoke = await req(baseUrl, '/api/auth/share-tokens', { jar: jar1 });
+      assert.equal(listAfterRevoke.data.tokens.length, 0, 'raced token must not survive revoke-all');
+
+      // Sub-case B: creating session logs out while POST /api/auth/share-tokens awaits createSession
+      gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      entered = new Promise<void>((resolve) => {
+        enteredResolve = resolve;
+      });
+      const createPromise2 = req(baseUrl, '/api/auth/share-tokens', {
+        method: 'POST',
+        headers: { Origin: baseUrl },
+        jar: jar1,
+        json: { name: 'Raced Token B', password: DEMO_PASSWORD },
+      });
+      await entered;
+
+      const logoutRes = await req(baseUrl, '/api/auth/logout', {
+        method: 'POST',
+        headers: { Origin: baseUrl },
+        jar: jar1,
+      });
+      assert.equal(logoutRes.status, 200);
+      releaseGate();
+
+      const createRes2 = await createPromise2;
+      assert.equal(createRes2.status, 401);
+      const listAfterLogout = await req(baseUrl, '/api/auth/share-tokens', { jar: jar2 });
+      assert.equal(listAfterLogout.data.tokens.length, 0, 'logged-out session must not persist a token');
+    } finally {
+      mock.onCreateSession = null;
+    }
   });
 });
 
@@ -874,6 +1048,109 @@ describe('POST /api/inbox content pipelines, iOS multipart shapes, notebook reso
     assert.equal(tooLarge.status, 413);
     assert.ok(tooLarge.data.error);
     assert.match(tooLarge.data.message, /^Not saved:/);
+
+    // Oversized text (>1 MB), oversized html (>5 MB), and Readability element cap (>25k elements) -> 413 with message
+    const bigTextMp = buildRawMultipart('Boundary-BIGTEXT', [
+      { name: 'text', body: 'a'.repeat(1024 * 1024 + 16) },
+    ]);
+    const bigTextRes = await req(baseUrl, '/api/inbox', {
+      method: 'POST',
+      bearer: token,
+      headers: { 'Content-Type': bigTextMp.contentType },
+      body: bigTextMp.body,
+    });
+    assert.equal(bigTextRes.status, 413);
+    assert.ok(bigTextRes.data.error);
+    assert.match(bigTextRes.data.message, /^Not saved:/);
+
+    const repeatedBigTextMp = buildRawMultipart('Boundary-REP-BIGTEXT', [
+      { name: 'text', body: 'a'.repeat(600 * 1024) },
+      { name: 'text', body: 'b'.repeat(600 * 1024) },
+    ]);
+    const repeatedBigTextRes = await req(baseUrl, '/api/inbox', {
+      method: 'POST',
+      bearer: token,
+      headers: { 'Content-Type': repeatedBigTextMp.contentType },
+      body: repeatedBigTextMp.body,
+    });
+    assert.equal(repeatedBigTextRes.status, 413);
+    assert.match(repeatedBigTextRes.data.message, /^Not saved:/);
+
+    const bigHtmlMp = buildRawMultipart('Boundary-BIGHTML', [
+      { name: 'url', body: 'https://safari.example.com/huge' },
+      { name: 'html', body: `<p>${'h'.repeat(5 * 1024 * 1024 + 32)}</p>` },
+    ]);
+    const bigHtmlRes = await req(baseUrl, '/api/inbox', {
+      method: 'POST',
+      bearer: token,
+      headers: { 'Content-Type': bigHtmlMp.contentType },
+      body: bigHtmlMp.body,
+    });
+    assert.equal(bigHtmlRes.status, 413);
+    assert.match(bigHtmlRes.data.message, /^Not saved:/);
+
+    const bigJsonTextRes = await req(baseUrl, '/api/inbox', {
+      method: 'POST',
+      bearer: token,
+      json: { text: 'z'.repeat(1024 * 1024 + 16) },
+    });
+    assert.equal(bigJsonTextRes.status, 413);
+    assert.match(bigJsonTextRes.data.message, /^Not saved:/);
+
+    const complexHtmlRes = await req(baseUrl, '/api/inbox', {
+      method: 'POST',
+      bearer: token,
+      json: {
+        url: 'https://safari.example.com/complex',
+        html: `<html><body>${'<span>x</span>'.repeat(25_005)}</body></html>`,
+      },
+    });
+    assert.equal(complexHtmlRes.status, 413);
+    assert.ok(complexHtmlRes.data.error);
+    assert.match(complexHtmlRes.data.message, /^Not saved:/);
+  });
+
+  test('defeats DNS rebinding at connect time on /api/inbox (falls back to bookmark without contacting loopback)', async () => {
+    let loopbackHits = 0;
+    const secretServer = http.createServer((_req, res) => {
+      loopbackHits += 1;
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><head><title>Secret</title></head><body><p>SECRET</p></body></html>');
+    });
+    await new Promise<void>((resolve) => secretServer.listen(0, '127.0.0.1', resolve));
+    const secretPort = (secretServer.address() as AddressInfo).port;
+
+    let lookupCalls = 0;
+    const rebindingDns: DnsLookupFn = async () => {
+      lookupCalls += 1;
+      return lookupCalls === 1
+        ? [{ address: '93.184.216.34', family: 4 }]
+        : [{ address: '127.0.0.1', family: 4 }];
+    };
+
+    try {
+      const { baseUrl } = await startInboxApp(
+        {},
+        {
+          // Use the real connect-time DNS-pinned fetcher (no custom fetchFn stub)
+          fetchClip: (url, deps) => fetchAndClipUrl(url, { ...deps, dnsLookup: rebindingDns }),
+        }
+      );
+      const jar = await loginBrowser(baseUrl);
+      const { token } = await createTokenViaApi(baseUrl, jar, 'Rebind Test');
+
+      const res = await req(baseUrl, '/api/inbox', {
+        method: 'POST',
+        bearer: token,
+        json: { url: `http://rebind.example.test:${secretPort}/secret` },
+      });
+      assert.equal(res.status, 201);
+      assert.equal(res.data.kind, 'bookmark', 'blocked rebinding fetch falls back to bookmark');
+      assert.equal(loopbackHits, 0, 'loopback server must never be contacted');
+    } finally {
+      secretServer.closeAllConnections();
+      await new Promise((resolve) => secretServer.close(resolve));
+    }
   });
 
   test('falls back to default notebook when INBOX_NOTEBOOK does not exist and refuses writes on E2EE accounts', async () => {

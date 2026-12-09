@@ -54,7 +54,7 @@ function userIdBytesForWebAuthn(userId: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function isStepUpFresh(store: TwoFactorStore, sessionId: string, now = Date.now()): { valid: boolean; expiresAt: number | null } {
+export function isStepUpFresh(store: TwoFactorStore, sessionId: string, now = Date.now()): { valid: boolean; expiresAt: number | null } {
   const session = store.getSession(sessionId);
   if (!session || session.lastSecondFactorAt === null) {
     return { valid: false, expiresAt: null };

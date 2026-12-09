@@ -575,6 +575,18 @@ export class ShareTokenLimitError extends Error {
   }
 }
 
+export class ShareTokenCreateAbortedError extends Error {
+  public readonly status: number;
+  public readonly details?: Record<string, unknown>;
+
+  constructor(message: string, status: number, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ShareTokenCreateAbortedError';
+    this.status = status;
+    this.details = details;
+  }
+}
+
 /**
  * Manages persistent 2FA enrollments, session bindings, pending logins, and ephemeral challenges.
  */
@@ -584,6 +596,7 @@ export class TwoFactorStore {
   private rememberLock: Promise<unknown> = Promise.resolve();
   private shareTokenLock: Promise<unknown> = Promise.resolve();
   private readonly shareTokenLastUsed = new Map<string, number>();
+  private readonly shareTokenRevocationGen = new Map<string, number>();
   private readonly pendingLogins = new Map<string, PendingLogin>();
   private readonly inMemorySessions = new Map<string, SessionRecord>();
   private sessionsLoaded = false;
@@ -1401,6 +1414,14 @@ export class TwoFactorStore {
   }
 
   /**
+   * Returns a per-user monotonic counter incremented on every revoke-all / factor-change wipe of
+   * share tokens so in-flight creates that started before a revocation cannot land after it.
+   */
+  public getShareTokenRevocationGen(userId: string): number {
+    return this.shareTokenRevocationGen.get(userId) ?? 0;
+  }
+
+  /**
    * Counts active share tokens for `userId` (used for early limit checks before verifying credentials).
    */
   public countShareTokensForUser(userId: string): number {
@@ -1415,8 +1436,9 @@ export class TwoFactorStore {
 
   /**
    * Creates and persists a new personal share token (`jw_` + 32 random bytes base64url) whose
-   * credentials are encrypted under a key derived from the token itself. Throws
-   * `ShareTokenLimitError` when the user already has `MAX_SHARE_TOKENS_PER_USER` tokens.
+   * credentials are encrypted under a key derived from the token itself. Re-validates revocation
+   * generation and caller-supplied session/step-up invariants inside the store lock right before
+   * persisting so a concurrent revoke-all or factor change cannot leave a newly created token alive.
    */
   public async createShareToken(input: {
     userId: string;
@@ -1424,8 +1446,20 @@ export class TwoFactorStore {
     password: string;
     name: string;
     now?: number;
+    expectedRevocationGen?: number;
+    validateBeforeWrite?: () => void;
   }): Promise<{ token: string; entry: StoredShareToken }> {
     return this.withShareTokenLock(() => {
+      if (
+        input.expectedRevocationGen !== undefined &&
+        this.getShareTokenRevocationGen(input.userId) !== input.expectedRevocationGen
+      ) {
+        throw new ShareTokenCreateAbortedError(
+          'Security settings changed while creating the share token. Please try again.',
+          409
+        );
+      }
+      input.validateBeforeWrite?.();
       const entries = this.readShareTokens();
       let existingCount = 0;
       for (const entry of Object.values(entries)) {
@@ -1544,6 +1578,7 @@ export class TwoFactorStore {
   public async deleteAllShareTokensForUser(userId: string): Promise<number> {
     if (!this.cacheDir) return 0;
     const revokedHashes = await this.withShareTokenLock(() => {
+      this.shareTokenRevocationGen.set(userId, (this.shareTokenRevocationGen.get(userId) ?? 0) + 1);
       const entries = this.readShareTokens();
       const removed: string[] = [];
       for (const hash of Object.keys(entries)) {

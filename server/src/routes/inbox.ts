@@ -3,7 +3,12 @@ import rateLimit from 'express-rate-limit';
 import type { AppConfig } from '../config.js';
 import { endJoplinSessionSafe } from '../services/auth-cookies.js';
 import { joplinApi, JoplinApiError, JoplinAuthError, JoplinConnectionError } from '../services/joplin-api.js';
-import { parseMultipartFormData, type MultipartFilePart } from '../services/multipart.js';
+import {
+  MAX_HTML_FIELD_BYTES,
+  MAX_TEXT_FIELD_BYTES,
+  parseMultipartFormData,
+  type MultipartFilePart,
+} from '../services/multipart.js';
 import { noteCache } from '../services/note-cache.js';
 import { noteWriter, WriteValidationError } from '../services/note-writer.js';
 import { ocrBridgeService } from '../services/ocr-bridge.js';
@@ -25,6 +30,9 @@ import {
   saveClippedNote,
 } from './clip.js';
 import { MAX_UPLOAD_BYTES, resolveAttachmentMime, sanitizeAttachmentName } from './resources.js';
+
+/** Cached upstream Joplin Server session lifetime for a personal share token (1 hour). */
+export const SHARE_TOKEN_SESSION_TTL_MS = 60 * 60 * 1000;
 
 class ShareTokenPasswordChangedError extends Error {
   constructor() {
@@ -153,10 +161,18 @@ function firstNonEmptyString(values: string[] | undefined): string | undefined {
   return undefined;
 }
 
-function readOptionalString(value: unknown, fieldName: string): string | undefined {
+function readOptionalString(value: unknown, fieldName: string, maxBytes: number): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') {
     throw new WriteValidationError(`${fieldName} must be a string`, 400);
+  }
+  if (Buffer.byteLength(value, 'utf8') > maxBytes) {
+    throw new WriteValidationError(
+      fieldName === 'html'
+        ? 'HTML field exceeds the 5 MB size limit'
+        : `Field "${fieldName}" exceeds the 1 MB size limit`,
+      413
+    );
   }
   return value.trim() ? value : undefined;
 }
@@ -191,8 +207,15 @@ function parseInboxRequest(req: Request): ParsedInboxPayload {
   let tags: string | string[] | undefined;
   if (rawTags !== undefined && rawTags !== null) {
     if (typeof rawTags === 'string') {
+      if (Buffer.byteLength(rawTags, 'utf8') > MAX_TEXT_FIELD_BYTES) {
+        throw new WriteValidationError('Field "tags" exceeds the 1 MB size limit', 413);
+      }
       tags = rawTags.trim() ? rawTags : undefined;
     } else if (Array.isArray(rawTags) && rawTags.every((t) => typeof t === 'string')) {
+      const totalTagBytes = rawTags.reduce((sum, t) => sum + Buffer.byteLength(t, 'utf8'), 0);
+      if (totalTagBytes > MAX_TEXT_FIELD_BYTES) {
+        throw new WriteValidationError('Field "tags" exceeds the 1 MB size limit', 413);
+      }
       tags = rawTags;
     } else {
       throw new WriteValidationError('tags must be a comma-separated string or array of strings', 400);
@@ -200,11 +223,11 @@ function parseInboxRequest(req: Request): ParsedInboxPayload {
   }
 
   return {
-    url: readOptionalString(body.url, 'url')?.trim(),
-    html: readOptionalString(body.html, 'html'),
-    text: readOptionalString(body.text, 'text'),
-    title: readOptionalString(body.title, 'title')?.trim(),
-    notebook: readOptionalString(body.notebook, 'notebook')?.trim(),
+    url: readOptionalString(body.url, 'url', MAX_TEXT_FIELD_BYTES)?.trim(),
+    html: readOptionalString(body.html, 'html', MAX_HTML_FIELD_BYTES),
+    text: readOptionalString(body.text, 'text', MAX_TEXT_FIELD_BYTES),
+    title: readOptionalString(body.title, 'title', MAX_TEXT_FIELD_BYTES)?.trim(),
+    notebook: readOptionalString(body.notebook, 'notebook', MAX_TEXT_FIELD_BYTES)?.trim(),
     tags,
     files: [],
     hadEmptyFilesOnly: false,
@@ -271,18 +294,45 @@ export function createInboxRouter(
   deps: {
     fetchClip?: typeof fetchAndClipUrl;
     clipHtml?: typeof clipHtmlDocument;
+    sessionTtlMs?: number;
+    now?: () => number;
   } = {}
 ): Router {
   const router = Router();
   const clipUrl = deps.fetchClip ?? fetchAndClipUrl;
   const clipHtml = deps.clipHtml ?? clipHtmlDocument;
+  const sessionTtlMs = deps.sessionTtlMs ?? SHARE_TOKEN_SESSION_TTL_MS;
+  const getNow = deps.now ?? Date.now;
 
-  // Rate limit failed token attempts per IP (only 401s count toward the limit)
+  // Reject browser-initiated requests up front (before the rate limiter) so an arbitrary web page
+  // visited on the same IP cannot consume the Shortcut's failed-attempt quota.
+  const rejectBrowserRequests = (req: Request, res: Response, next: express.NextFunction): void => {
+    const hasOrigin = req.headers.origin !== undefined;
+    const rawSecFetchSite = req.headers['sec-fetch-site'] as string | string[] | undefined;
+    const secFetchSite =
+      typeof rawSecFetchSite === 'string'
+        ? rawSecFetchSite.trim().toLowerCase()
+        : Array.isArray(rawSecFetchSite)
+          ? (rawSecFetchSite[0] ?? '').trim().toLowerCase()
+          : '';
+    if (hasOrigin || (secFetchSite !== '' && secFetchSite !== 'none')) {
+      sendInboxError(
+        res,
+        403,
+        'Browser requests are not allowed on /api/inbox',
+        'Not saved: browser requests are not allowed'
+      );
+      return;
+    }
+    next();
+  };
+
+  // Rate limit only well-formed `jw_` tokens that fail lookup/decrypt per IP
   const failedTokenLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: config.authRateLimitMax,
     skipSuccessfulRequests: true,
-    requestWasSuccessful: (_req, res) => res.statusCode !== 401,
+    requestWasSuccessful: (_req, res) => res.locals.countInboxAuthFailure !== true,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -296,16 +346,21 @@ export function createInboxRouter(
     creds: { email: string; password: string },
     options: { forceFresh?: boolean; failedSessionId?: string } = {}
   ): Promise<ShareTokenSessionEntry> {
+    const now = getNow();
     const cached = authState.shareTokenSessions.get(entry.tokenHash);
-    if (!options.forceFresh && cached) {
+    const isExpired = cached !== undefined && now - cached.obtainedAt >= sessionTtlMs;
+    if (!options.forceFresh && cached && !isExpired) {
       return cached;
     }
-    if (options.forceFresh && cached) {
-      if (options.failedSessionId && cached.sessionId !== options.failedSessionId) {
+    if (cached && (options.forceFresh || isExpired)) {
+      if (options.forceFresh && options.failedSessionId && cached.sessionId !== options.failedSessionId) {
         return cached;
       }
       authState.shareTokenSessions.delete(entry.tokenHash);
       noteCache.clearCache(cached.sessionId);
+      if (isExpired && !options.forceFresh) {
+        void endJoplinSessionSafe(cached.sessionId);
+      }
     }
 
     const existingPromise = authState.shareTokenLoginInFlight.get(entry.tokenHash);
@@ -329,12 +384,13 @@ export function createInboxRouter(
         const fresh: ShareTokenSessionEntry = {
           sessionId: login.sessionId,
           userId: login.userId,
-          obtainedAt: Date.now(),
+          obtainedAt: getNow(),
         };
         authState.shareTokenSessions.set(entry.tokenHash, fresh);
         return fresh;
       } catch (err) {
         if (err instanceof JoplinAuthError) {
+          // Never delete the stored token on a failed upstream login (a transient 401 must not destroy it)
           throw new ShareTokenPasswordChangedError();
         }
         throw err;
@@ -372,6 +428,7 @@ export function createInboxRouter(
 
     const entry = store.findShareTokenByHash(parsedToken.tokenHash);
     if (!entry) {
+      res.locals.countInboxAuthFailure = true;
       sendInboxError(
         res,
         401,
@@ -393,6 +450,7 @@ export function createInboxRouter(
 
     const creds = decryptShareTokenEntry(entry, parsedToken.key);
     if (!creds) {
+      res.locals.countInboxAuthFailure = true;
       sendInboxError(res, 401, 'Invalid share token', 'Not saved: invalid share token');
       return;
     }
@@ -403,6 +461,7 @@ export function createInboxRouter(
 
   router.post(
     '/',
+    rejectBrowserRequests,
     failedTokenLimiter,
     authenticateShareToken,
     express.raw({ type: 'multipart/form-data', limit: MAX_UPLOAD_BYTES }),
@@ -636,6 +695,7 @@ export function createInboxRouter(
         return;
       }
       if (err instanceof ShareTokenRevokedError) {
+        res.locals.countInboxAuthFailure = true;
         sendInboxError(
           res,
           401,
