@@ -45,6 +45,8 @@ import {
   PasskeyItem,
   TrustedDeviceItem,
   RememberedSignInItem,
+  ShareTokenItem,
+  CreateShareTokenResponse,
   TotpSetupResponse,
   TwoFactorCompleteResponse,
   TwoFactorMethod,
@@ -510,6 +512,22 @@ export async function revokeAllRememberedSignIns(): Promise<void> {
 
 export async function revokeRememberedSignIn(id: string): Promise<void> {
   await request(`/api/auth/remembered/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function getShareTokens(): Promise<ShareTokenItem[]> {
+  const res = await request<{ tokens?: ShareTokenItem[] }>("/api/auth/share-tokens");
+  return Array.isArray(res?.tokens) ? res.tokens : [];
+}
+
+export async function createShareToken(input: { name: string; password: string }): Promise<CreateShareTokenResponse> {
+  return request<CreateShareTokenResponse>("/api/auth/share-tokens", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function revokeShareToken(id: string): Promise<void> {
+  await request(`/api/auth/share-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export async function stepUpWithTotp(code: string): Promise<{ verified: boolean; stepUpExpiresAt: number }> {

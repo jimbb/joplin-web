@@ -243,4 +243,113 @@ describe("SecurityDialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
     expect(await within(section).findByText("No remembered sign-ins.")).toBeTruthy();
   });
+
+  it("lists, creates (with step-up and password check), shows once with copy, and revokes share tokens via ConfirmDialog", async () => {
+    vi.spyOn(webauthn, "isWebAuthnSupported").mockReturnValue(false);
+    let stepUpValid = false;
+    let tokens: Array<{ id: string; name: string; createdAt: number; lastUsedAt: number | null }> = [
+      {
+        id: "tok1",
+        name: "Old iPad",
+        createdAt: Date.now() - 10 * 86_400_000,
+        lastUsedAt: Date.now() - 86_400_000,
+      },
+    ];
+
+    const calls = mockFetch(({ method, path, body }) => {
+      if (path === "/api/auth/2fa/status") {
+        return jsonResponse({
+          persistenceEnabled: true,
+          require2fa: false,
+          passkeysAvailable: false,
+          enrolled: { totp: true, passkeysCount: 0, recoveryCodesRemaining: 10 },
+          methods: ["totp", "recovery"],
+          stepUpValid,
+          stepUpExpiresAt: stepUpValid ? Date.now() + 300_000 : null,
+        });
+      }
+      if (path === "/api/auth/2fa/passkeys") return jsonResponse({ passkeys: [] });
+      if (path === "/api/auth/2fa/trusted-devices") return jsonResponse({ devices: [] });
+      if (path === "/api/auth/remembered") return jsonResponse({ entries: [] });
+      if (path === "/api/auth/share-tokens") {
+        if (method === "POST") {
+          if (!stepUpValid) {
+            return jsonResponse({ error: "Step up", stepUpRequired: true, methods: ["totp", "recovery"] }, 403);
+          }
+          const payload = body as { name: string; password: string };
+          if (payload.password !== "correct-pw") {
+            return jsonResponse({ error: "Invalid Joplin password." }, 400);
+          }
+          const created = {
+            id: "tok2",
+            name: payload.name,
+            createdAt: Date.now(),
+            lastUsedAt: null,
+          };
+          tokens = [created, ...tokens];
+          return jsonResponse({ token: "jw_TESTTOKEN123456789012345678901234567890123", entry: created }, 201);
+        }
+        return jsonResponse({ tokens });
+      }
+      if (method === "DELETE" && path === "/api/auth/share-tokens/tok1") {
+        if (!stepUpValid) {
+          return jsonResponse({ error: "Step up", stepUpRequired: true, methods: ["totp", "recovery"] }, 403);
+        }
+        tokens = tokens.filter((t) => t.id !== "tok1");
+        return jsonResponse({ removed: true });
+      }
+      if (method === "POST" && path === "/api/auth/2fa/step-up/totp") {
+        stepUpValid = true;
+        return jsonResponse({ verified: true, stepUpExpiresAt: Date.now() + 300_000 });
+      }
+      return undefined;
+    });
+
+    renderWithProviders(<SecurityDialog open={true} onOpenChange={() => undefined} />);
+
+    const section = await screen.findByRole("region", { name: "Share from iPhone" });
+    expect(await within(section).findByText("Old iPad")).toBeTruthy();
+
+    // Creating a token without step-up prompts for inline step-up verification
+    fireEvent.click(within(section).getByRole("button", { name: "Create token" }));
+    fireEvent.change(within(section).getByLabelText("Token name"), { target: { value: "My iPhone" } });
+    fireEvent.change(within(section).getByLabelText("Joplin password"), { target: { value: "wrong-pw" } });
+    fireEvent.click(within(section).getByRole("button", { name: "Create" }));
+    expect(await screen.findByText("Identity verification required")).toBeTruthy();
+
+    // Complete step-up
+    fireEvent.change(screen.getByLabelText("Authenticator 6-digit code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+    expect(await screen.findByText("Identity verified for 5 minutes.")).toBeTruthy();
+
+    // Wrong Joplin password shows error inline without clearing the form
+    fireEvent.click(within(section).getByRole("button", { name: "Create" }));
+    expect(await screen.findByText("Invalid Joplin password.")).toBeTruthy();
+
+    // Correct Joplin password creates token and shows it once with setup text + Copy button
+    fireEvent.change(within(section).getByLabelText("Joplin password"), { target: { value: "correct-pw" } });
+    fireEvent.click(within(section).getByRole("button", { name: "Create" }));
+
+    const tokenBox = await within(section).findByRole("status", { name: "New share token" });
+    expect(within(tokenBox).getByText("jw_TESTTOKEN123456789012345678901234567890123")).toBeTruthy();
+    expect(within(tokenBox).getByText(/paste this token when it asks/i)).toBeTruthy();
+    expect(within(tokenBox).getByRole("button", { name: "Copy" })).toBeTruthy();
+    expect(await within(section).findByText("My iPhone")).toBeTruthy();
+    expect(within(section).getByText(/Last used Never/)).toBeTruthy();
+
+    // Dismiss one-time display
+    fireEvent.click(within(tokenBox).getByRole("button", { name: "Done" }));
+    expect(within(section).queryByText("jw_TESTTOKEN123456789012345678901234567890123")).toBeNull();
+
+    // Revoke "Old iPad" opens ConfirmDialog; confirming revokes it
+    fireEvent.click(within(section).getByRole("button", { name: "Revoke share token Old iPad" }));
+    const confirmDialog = await screen.findByRole("dialog", { name: /Revoke share token "Old iPad"/i });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Revoke" }));
+
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/auth/share-tokens/tok1")).toBe(true)
+    );
+    await waitFor(() => expect(within(section).queryByText("Old iPad")).toBeNull());
+    expect(within(section).getByText("My iPhone")).toBeTruthy();
+  });
 });

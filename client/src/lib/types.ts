@@ -240,6 +240,18 @@ export interface RememberedSignInItem {
   current: boolean;
 }
 
+export interface ShareTokenItem {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+export interface CreateShareTokenResponse {
+  token: string;
+  entry: ShareTokenItem;
+}
+
 export interface TotpSetupResponse {
   secret: string;
   otpauthUri: string;

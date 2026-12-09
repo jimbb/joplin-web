@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   confirmTotp,
+  createShareToken,
   deletePasskey,
   getPasskeyRegisterOptions,
   getPasskeys,
   getRememberedSignIns,
+  getShareTokens,
   getStepUpPasskeyOptions,
   getTrustedDevices,
   getTwoFactorStatus,
@@ -14,6 +16,7 @@ import {
   revokeAllRememberedSignIns,
   revokeAllTrustedDevices,
   revokeRememberedSignIn,
+  revokeShareToken,
   revokeTrustedDevice,
   setupTotp,
   stepUpWithPasskey,
@@ -22,13 +25,20 @@ import {
   verifyPasskeyRegistration,
 } from "@/lib/api";
 import { startPasskeyAuthentication, startPasskeyRegistration } from "@/lib/webauthn";
-import type { PasskeyItem, RememberedSignInItem, TrustedDeviceItem, TwoFactorStatus } from "@/lib/types";
+import type {
+  PasskeyItem,
+  RememberedSignInItem,
+  ShareTokenItem,
+  TrustedDeviceItem,
+  TwoFactorStatus,
+} from "@/lib/types";
 
 export const TWO_FACTOR_KEY_PREFIX = ["auth", "2fa"] as const;
 export const TWO_FACTOR_STATUS_KEY = ["auth", "2fa", "status"] as const;
 export const PASSKEYS_KEY = ["auth", "2fa", "passkeys"] as const;
 export const TRUSTED_DEVICES_KEY = ["auth", "2fa", "trusted-devices"] as const;
 export const REMEMBERED_SIGN_INS_KEY = ["auth", "2fa", "remembered"] as const;
+export const SHARE_TOKENS_KEY = ["auth", "2fa", "share-tokens"] as const;
 
 export function useTwoFactorStatus(enabled = true) {
   return useQuery<TwoFactorStatus, Error>({
@@ -59,6 +69,14 @@ export function useRememberedSignIns(enabled = true) {
   return useQuery<RememberedSignInItem[], Error>({
     queryKey: REMEMBERED_SIGN_INS_KEY,
     queryFn: getRememberedSignIns,
+    enabled,
+  });
+}
+
+export function useShareTokens(enabled = true) {
+  return useQuery<ShareTokenItem[], Error>({
+    queryKey: SHARE_TOKENS_KEY,
+    queryFn: getShareTokens,
     enabled,
   });
 }
@@ -169,6 +187,26 @@ export function useRevokeRememberedSignInMutation() {
     mutationFn: (id: string) => revokeRememberedSignIn(id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: REMEMBERED_SIGN_INS_KEY });
+    },
+  });
+}
+
+export function useCreateShareTokenMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { name: string; password: string }) => createShareToken(input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SHARE_TOKENS_KEY });
+    },
+  });
+}
+
+export function useRevokeShareTokenMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => revokeShareToken(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SHARE_TOKENS_KEY });
     },
   });
 }

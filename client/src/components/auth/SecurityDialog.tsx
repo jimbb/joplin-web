@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   useAddPasskeyMutation,
   useConfirmTotpMutation,
+  useCreateShareTokenMutation,
   useDeletePasskeyMutation,
   usePasskeys,
   useRegenerateRecoveryCodesMutation,
@@ -11,8 +12,10 @@ import {
   useRevokeAllRememberedSignInsMutation,
   useRevokeAllTrustedDevicesMutation,
   useRevokeRememberedSignInMutation,
+  useRevokeShareTokenMutation,
   useRevokeTrustedDeviceMutation,
   useSetupTotpMutation,
+  useShareTokens,
   useStepUpPasskeyMutation,
   useStepUpRecoveryMutation,
   useStepUpTotpMutation,
@@ -21,9 +24,10 @@ import {
 } from "@/hooks/use-two-factor";
 import { getStepUpMethodsFromError, isStepUpRequiredError } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
-import type { TotpSetupResponse, TwoFactorMethod } from "@/lib/types";
+import type { ShareTokenItem, TotpSetupResponse, TwoFactorMethod } from "@/lib/types";
 import { formatWebAuthnError, isWebAuthnSupported } from "@/lib/webauthn";
 import { RecoveryCodesPanel } from "@/components/auth/RecoveryCodesPanel";
+import { ConfirmDialog } from "@/components/common/Dialogs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,6 +49,7 @@ import {
   Loader2,
   Pencil,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -75,6 +80,7 @@ export function SecurityDialog({ open, onOpenChange }: SecurityDialogProps) {
   const passkeysQuery = usePasskeys(open && persistenceEnabled);
   const devicesQuery = useTrustedDevices(open && persistenceEnabled);
   const rememberedQuery = useRememberedSignIns(open && persistenceEnabled);
+  const shareTokensQuery = useShareTokens(open && persistenceEnabled);
 
   const setupTotpMutation = useSetupTotpMutation();
   const confirmTotpMutation = useConfirmTotpMutation();
@@ -87,6 +93,8 @@ export function SecurityDialog({ open, onOpenChange }: SecurityDialogProps) {
   const revokeOneMutation = useRevokeTrustedDeviceMutation();
   const revokeAllRememberedMutation = useRevokeAllRememberedSignInsMutation();
   const revokeOneRememberedMutation = useRevokeRememberedSignInMutation();
+  const createShareTokenMutation = useCreateShareTokenMutation();
+  const revokeShareTokenMutation = useRevokeShareTokenMutation();
   const stepUpTotpMutation = useStepUpTotpMutation();
   const stepUpPasskeyMutation = useStepUpPasskeyMutation();
   const stepUpRecoveryMutation = useStepUpRecoveryMutation();
@@ -114,11 +122,20 @@ export function SecurityDialog({ open, onOpenChange }: SecurityDialogProps) {
   // Inline confirmation state
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
 
+  // Share from iPhone (API tokens) state
+  const [showCreateToken, setShowCreateToken] = useState(false);
+  const [newTokenName, setNewTokenName] = useState("");
+  const [newTokenPassword, setNewTokenPassword] = useState("");
+  const [createdShareToken, setCreatedShareToken] = useState<{ token: string; name: string } | null>(null);
+  const [shareTokenCopied, setShareTokenCopied] = useState(false);
+  const [revokeTokenTarget, setRevokeTokenTarget] = useState<ShareTokenItem | null>(null);
+
   const browserSupported = isWebAuthnSupported();
   const canAddPasskey = Boolean(status?.passkeysAvailable) && browserSupported;
   const passkeys = passkeysQuery.data ?? [];
   const devices = devicesQuery.data ?? [];
   const remembered = rememberedQuery.data ?? [];
+  const shareTokens = shareTokensQuery.data ?? [];
   const hasPrimary = Boolean(status?.enrolled.totp) || (status?.enrolled.passkeysCount ?? 0) > 0;
   const isLastFactorLocked = Boolean(status?.require2fa);
 
@@ -135,6 +152,12 @@ export function SecurityDialog({ open, onOpenChange }: SecurityDialogProps) {
       setStepUpMethods(null);
       setStepUpCode("");
       setConfirmAction(null);
+      setShowCreateToken(false);
+      setNewTokenName("");
+      setNewTokenPassword("");
+      setCreatedShareToken(null);
+      setShareTokenCopied(false);
+      setRevokeTokenTarget(null);
     }
     onOpenChange(nextOpen);
   };
@@ -294,7 +317,52 @@ export function SecurityDialog({ open, onOpenChange }: SecurityDialogProps) {
     }
   };
 
+  const handleCreateShareToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = newTokenName.trim();
+    if (!trimmedName || !newTokenPassword) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await createShareTokenMutation.mutateAsync({
+        name: trimmedName,
+        password: newTokenPassword,
+      });
+      setCreatedShareToken({ token: res.token, name: res.entry.name });
+      setShareTokenCopied(false);
+      setShowCreateToken(false);
+      setNewTokenName("");
+      setNewTokenPassword("");
+      setNotice(`Share token "${res.entry.name}" created.`);
+    } catch (err) {
+      handleMutationError(err, "Could not create share token.");
+    }
+  };
+
+  const handleCopyShareToken = async () => {
+    if (!createdShareToken) return;
+    if (await copyText(createdShareToken.token)) {
+      setShareTokenCopied(true);
+      setTimeout(() => setShareTokenCopied(false), 2000);
+    }
+  };
+
+  const handleConfirmRevokeShareToken = async () => {
+    if (!revokeTokenTarget) return;
+    const target = revokeTokenTarget;
+    setError(null);
+    setNotice(null);
+    setRevokeTokenTarget(null);
+    try {
+      await revokeShareTokenMutation.mutateAsync(target.id);
+      setNotice(`Revoked share token "${target.name}".`);
+    } catch (err) {
+      handleMutationError(err, "Could not revoke share token.");
+    }
+  };
+
   return (
+    <>
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto p-4 sm:p-6">
         <DialogHeader>
@@ -303,7 +371,7 @@ export function SecurityDialog({ open, onOpenChange }: SecurityDialogProps) {
             <span>Security settings</span>
           </DialogTitle>
           <DialogDescription>
-            Manage two-factor authentication, passkeys, recovery codes, trusted devices, and remembered sign-ins.
+            Manage two-factor authentication, passkeys, recovery codes, trusted devices, remembered sign-ins, and iPhone share tokens.
           </DialogDescription>
         </DialogHeader>
 
@@ -343,7 +411,7 @@ export function SecurityDialog({ open, onOpenChange }: SecurityDialogProps) {
           </div>
         ) : !persistenceEnabled ? (
           <div className="rounded-lg border border-border bg-muted/40 p-4 text-xs text-muted-foreground leading-relaxed">
-            Two-factor authentication is unavailable because persistent storage (<code>CACHE_DIR</code>) is not configured on this server.
+            Two-factor authentication and share tokens are unavailable because persistent storage (<code>CACHE_DIR</code>) is not configured on this server.
           </div>
         ) : (
           <div className="space-y-5 text-sm">
@@ -877,9 +945,201 @@ export function SecurityDialog({ open, onOpenChange }: SecurityDialogProps) {
                 <p className="text-xs text-muted-foreground">No remembered sign-ins.</p>
               )}
             </section>
+
+            {/* Share from iPhone (API tokens) */}
+            <section className="rounded-lg border border-border p-3.5 space-y-3" aria-label="Share from iPhone">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Share2 className="h-4 w-4 text-primary" />
+                  <h3 className="font-medium text-foreground">Share from iPhone</h3>
+                  {shareTokens.length > 0 && (
+                    <Badge variant="outline" className="text-[11px]">
+                      {shareTokens.length}
+                    </Badge>
+                  )}
+                </div>
+                {!showCreateToken && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setError(null);
+                      setNotice(null);
+                      setShowCreateToken(true);
+                    }}
+                    disabled={shareTokens.length >= 10}
+                    title={shareTokens.length >= 10 ? "Maximum of 10 share tokens reached" : undefined}
+                  >
+                    Create token
+                  </Button>
+                )}
+              </div>
+
+              <p className="text-xs text-muted-foreground">
+                Personal tokens for the iOS Save to Joplin shortcut. Tokens can only add new notes to your inbox.
+              </p>
+
+              {createdShareToken && (
+                <div
+                  role="status"
+                  aria-label="New share token"
+                  className="rounded-lg border border-primary/40 bg-primary/5 p-3 space-y-2.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">
+                      Token for {createdShareToken.name} — shown once
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={handleCopyShareToken}
+                      >
+                        {shareTokenCopied ? (
+                          <Check className="mr-1 h-3 w-3 text-success" />
+                        ) : (
+                          <Copy className="mr-1 h-3 w-3" />
+                        )}
+                        {shareTokenCopied ? "Copied" : "Copy"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => {
+                          setCreatedShareToken(null);
+                          setShareTokenCopied(false);
+                        }}
+                      >
+                        Done
+                      </Button>
+                    </div>
+                  </div>
+                  <code className="block break-all rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground select-all">
+                    {createdShareToken.token}
+                  </code>
+                  <div className="space-y-1 text-muted-foreground leading-relaxed">
+                    <p>1. Add the Save to Joplin shortcut on your iPhone and paste this token when it asks.</p>
+                    <p>2. From any app&apos;s share sheet, pick Save to Joplin to clip pages, text, photos, or files.</p>
+                    <p>3. Copy this token now — it won&apos;t be shown again, and you can revoke it below anytime.</p>
+                  </div>
+                </div>
+              )}
+
+              {showCreateToken && (
+                <form onSubmit={handleCreateShareToken} className="space-y-2.5 pt-2 border-t border-border">
+                  <div className="space-y-1">
+                    <Label htmlFor="settings-share-token-name" className="text-xs">
+                      Token name
+                    </Label>
+                    <Input
+                      id="settings-share-token-name"
+                      placeholder="e.g. iPhone"
+                      value={newTokenName}
+                      onChange={(e) => setNewTokenName(e.target.value)}
+                      maxLength={64}
+                      autoFocus
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="settings-share-token-password" className="text-xs">
+                      Joplin password
+                    </Label>
+                    <Input
+                      id="settings-share-token-password"
+                      type="password"
+                      autoComplete="current-password"
+                      placeholder="Confirm your Joplin password"
+                      value={newTokenPassword}
+                      onChange={(e) => setNewTokenPassword(e.target.value)}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Verified once with Joplin Server and encrypted with the token itself.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={
+                        createShareTokenMutation.isPending || !newTokenName.trim() || !newTokenPassword
+                      }
+                    >
+                      {createShareTokenMutation.isPending && (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Create
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setShowCreateToken(false);
+                        setNewTokenName("");
+                        setNewTokenPassword("");
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              {shareTokens.length > 0 ? (
+                <ul className="divide-y divide-border">
+                  {shareTokens.map((tok) => (
+                    <li
+                      key={tok.id}
+                      className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground truncate">{tok.name}</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Created {formatDate(tok.createdAt)} · Last used {formatDate(tok.lastUsedAt)}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                        aria-label={`Revoke share token ${tok.name}`}
+                        disabled={revokeShareTokenMutation.isPending}
+                        onClick={() => setRevokeTokenTarget(tok)}
+                      >
+                        Revoke
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-muted-foreground">No share tokens created yet.</p>
+              )}
+            </section>
           </div>
         )}
       </DialogContent>
     </Dialog>
+
+    <ConfirmDialog
+      open={Boolean(revokeTokenTarget)}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setRevokeTokenTarget(null);
+      }}
+      title={revokeTokenTarget ? `Revoke share token "${revokeTokenTarget.name}"?` : "Revoke share token?"}
+      description="Any shortcut using this token will immediately stop saving notes. You can create a new token anytime."
+      confirmLabel="Revoke"
+      destructive
+      isPending={revokeShareTokenMutation.isPending}
+      onConfirm={() => {
+        void handleConfirmRevokeShareToken();
+      }}
+    />
+    </>
   );
 }
