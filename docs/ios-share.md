@@ -81,7 +81,18 @@ Every response — both success (`201`) and errors (`400`, `401`, `404`, `413`, 
 
 ---
 
-## 3. Build the "Save to Joplin" iOS Shortcut by hand
+## 3. Generate the Shortcut (needs a Mac to sign it)
+
+[`docs/ios-shortcut/build-shortcut.py`](ios-shortcut/build-shortcut.py) writes the whole Shortcut below (Safari pages → `url` + selection + title, links and text → `text`, everything else → `file` parts, then a notification with `message`). iOS only imports signed files, so sign it on any Mac:
+
+```bash
+python3 docs/ios-shortcut/build-shortcut.py unsigned.shortcut https://notes.example.ts.net/api/inbox
+shortcuts sign --mode anyone --input unsigned.shortcut --output "Save to Joplin.shortcut"
+```
+
+Open the signed file on the iPhone (AirDrop, Files or a download link); iOS asks for the share token while adding it. Pass a file holding the token as a third argument to bake it in instead (then the signed file is a secret).
+
+## 4. Build the "Save to Joplin" iOS Shortcut by hand
 
 Open the **Shortcuts** app on your iPhone, tap **+**, and name it **Save to Joplin**.
 
