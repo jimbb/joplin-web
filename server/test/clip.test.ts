@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { Server } from 'node:http';
+import http, { type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import type { AppConfig } from '../src/config.js';
@@ -7,6 +7,7 @@ import { startMockJoplinServer, type MockJoplinServer } from '../demo/mock-jopli
 import { buildDemoItems, DEMO_EMAIL, DEMO_PASSWORD, demoId } from '../demo/seed.js';
 import { JoplinItemType } from '../src/types/index.js';
 import type {
+  createSafeFetchRemote as CreateSafeFetchRemoteFn,
   fetchAndClipUrl as FetchAndClipUrlFn,
   htmlToMarkdown as HtmlToMarkdownFn,
   sanitizeClippedHtml as SanitizeClippedHtmlFn,
@@ -24,6 +25,7 @@ const TINY_PNG = Buffer.from(
 let mock: MockJoplinServer;
 let baseConfig: AppConfig;
 let createApp: typeof import('../src/app.js').createApp;
+let createSafeFetchRemote: typeof CreateSafeFetchRemoteFn;
 let fetchAndClipUrl: typeof FetchAndClipUrlFn;
 let htmlToMarkdown: typeof HtmlToMarkdownFn;
 let sanitizeClippedHtml: typeof SanitizeClippedHtmlFn;
@@ -35,7 +37,9 @@ before(async () => {
   process.env.CACHE_TTL_MS = '0';
   const { loadConfig } = await import('../src/config.js');
   ({ createApp } = await import('../src/app.js'));
-  ({ fetchAndClipUrl, htmlToMarkdown, sanitizeClippedHtml } = await import('../src/services/web-clipper.js'));
+  ({ createSafeFetchRemote, fetchAndClipUrl, htmlToMarkdown, sanitizeClippedHtml } = await import(
+    '../src/services/web-clipper.js'
+  ));
   baseConfig = { ...loadConfig(), clientDistPath: '/nonexistent', corsOrigin: false };
 });
 
@@ -257,6 +261,101 @@ describe('POST /api/clip image downloads', () => {
       const bin = mock.items.get(`.resource/${m[1]}`);
       assert.ok(bin, `resource binary for ${m[1]} exists`);
       assert.deepEqual(bin.content, TINY_PNG);
+    }
+  });
+
+  test('blocks DNS rebinding at connect time (127.0.0.1 / 172.16.x / 100.64.x) and caps /api/clip/html size and element count', async () => {
+    let loopbackHits = 0;
+    const secretServer = http.createServer((_req, res) => {
+      loopbackHits += 1;
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><head><title>Internal Secret</title></head><body><p>INTERNAL_SECRET</p></body></html>');
+    });
+    await new Promise<void>((resolve) => secretServer.listen(0, '127.0.0.1', resolve));
+    const secretPort = (secretServer.address() as AddressInfo).port;
+
+    try {
+      for (const rebindIp of ['127.0.0.1', '172.16.0.1', '100.64.0.1']) {
+        let lookupCount = 0;
+        const rebindingDns: DnsLookupFn = async () => {
+          lookupCount += 1;
+          // First lookup (assertSafeRemoteUrl) looks public; connect-time lookup rebinds to private IP
+          return lookupCount === 1
+            ? [{ address: '93.184.216.34', family: 4 }]
+            : [{ address: rebindIp, family: 4 }];
+        };
+        await assert.rejects(
+          () => fetchAndClipUrl(`http://rebind.example.test:${secretPort}/secret`, { dnsLookup: rebindingDns }),
+          (err: unknown) => {
+            assert.equal((err as { status?: number })?.status, 400);
+            assert.match(String((err as Error)?.message), /private or reserved/i);
+            return true;
+          }
+        );
+      }
+
+      // Redirect hop rebinding to 127.0.0.1 at connect time is also blocked
+      let redirectHopLookups = 0;
+      const redirectDns: DnsLookupFn = async (hostname) => {
+        if (hostname === 'start.example.test') return [{ address: '93.184.216.34', family: 4 }];
+        redirectHopLookups += 1;
+        return redirectHopLookups === 1
+          ? [{ address: '93.184.216.34', family: 4 }]
+          : [{ address: '127.0.0.1', family: 4 }];
+      };
+      const pinnedRedirectFetch = createSafeFetchRemote(redirectDns);
+      await assert.rejects(
+        () =>
+          fetchAndClipUrl('http://start.example.test/go', {
+            dnsLookup: redirectDns,
+            fetchFn: (url, init) =>
+              url === 'http://start.example.test/go'
+                ? Promise.resolve(
+                    new Response(null, {
+                      status: 302,
+                      headers: { location: `http://rebind-hop.example.test:${secretPort}/secret` },
+                    })
+                  )
+                : pinnedRedirectFetch(url, init),
+          }),
+        (err: unknown) => {
+          assert.equal((err as { status?: number })?.status, 400);
+          assert.match(String((err as Error)?.message), /private or reserved/i);
+          return true;
+        }
+      );
+      assert.equal(loopbackHits, 0, 'connect-time lookup must prevent any connection to loopback/private IPs');
+
+      // /api/clip/html enforces 5 MB HTML cap and Readability/DOM element count cap -> 413
+      const { baseUrl, token } = await startClipApp();
+      const hugeHtml = `<p>${'x'.repeat(5 * 1024 * 1024 + 64)}</p>`;
+      const tooBigRes = await apiPost(baseUrl, token, '/api/clip/html', {
+        url: 'https://example.com/big',
+        title: 'Too Big',
+        html: hugeHtml,
+        format: 'markdown',
+      });
+      assert.equal(tooBigRes.status, 413);
+
+      const tooManyElemsHtml = `<div>${'<span>a</span>'.repeat(25_005)}</div>`;
+      const tooManyMdRes = await apiPost(baseUrl, token, '/api/clip/html', {
+        url: 'https://example.com/complex',
+        title: 'Too Many Elements',
+        html: tooManyElemsHtml,
+        format: 'markdown',
+      });
+      assert.equal(tooManyMdRes.status, 413);
+
+      const tooManyHtmlRes = await apiPost(baseUrl, token, '/api/clip/html', {
+        url: 'https://example.com/complex-html',
+        title: 'Too Many Elements HTML',
+        html: tooManyElemsHtml,
+        format: 'html',
+      });
+      assert.equal(tooManyHtmlRes.status, 413);
+    } finally {
+      secretServer.closeAllConnections();
+      await new Promise((resolve) => secretServer.close(resolve));
     }
   });
 });

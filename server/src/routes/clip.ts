@@ -3,6 +3,7 @@ import { Router } from 'express';
 import type { AppConfig } from '../config.js';
 import { requireAuth } from '../middleware/auth.js';
 import { joplinApi } from '../services/joplin-api.js';
+import { MAX_HTML_FIELD_BYTES, MAX_TEXT_FIELD_BYTES } from '../services/multipart.js';
 import { noteCache } from '../services/note-cache.js';
 import { assertValidId, noteWriter, WriteValidationError } from '../services/note-writer.js';
 import {
@@ -242,6 +243,20 @@ export function createClipRouter(deps: { fetchClip?: typeof fetchAndClipUrl } = 
     if (typeof html !== 'string' || !html.trim()) {
       res.status(400).json({ error: 'html is required' });
       return;
+    }
+    if (Buffer.byteLength(html, 'utf8') > MAX_HTML_FIELD_BYTES) {
+      res.status(413).json({ error: 'HTML content exceeds the 5 MB size limit' });
+      return;
+    }
+    for (const [field, value] of [
+      ['title', title],
+      ['byline', byline],
+      ['siteName', siteName],
+    ] as const) {
+      if (typeof value === 'string' && Buffer.byteLength(value, 'utf8') > MAX_TEXT_FIELD_BYTES) {
+        res.status(413).json({ error: `Field "${field}" exceeds the 1 MB size limit` });
+        return;
+      }
     }
     const resolvedFormat = format === undefined ? 'markdown' : format;
     if (resolvedFormat !== 'markdown' && resolvedFormat !== 'html') {

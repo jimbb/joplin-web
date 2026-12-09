@@ -2,6 +2,10 @@ import { WriteValidationError } from './note-writer.js';
 
 export const MAX_MULTIPART_PARTS = 100;
 export const MAX_MULTIPART_FILES = 30;
+/** Maximum byte size for an `html` text field in multipart or JSON requests (5 MB). */
+export const MAX_HTML_FIELD_BYTES = 5 * 1024 * 1024;
+/** Maximum byte size for any non-HTML text field in multipart or JSON requests (1 MB). */
+export const MAX_TEXT_FIELD_BYTES = 1 * 1024 * 1024;
 
 export interface MultipartFilePart {
   fieldName: string;
@@ -163,6 +167,7 @@ export function parseMultipartFormData(body: Buffer, contentType: string): Parse
   }
 
   const fields = new Map<string, string[]>();
+  const fieldByteTotals = new Map<string, number>();
   const files: MultipartFilePart[] = [];
 
   let cursor = first.next;
@@ -221,6 +226,17 @@ export function parseMultipartFormData(body: Buffer, contentType: string): Parse
         data: partBody,
       });
     } else {
+      const maxFieldBytes = fieldName === 'html' ? MAX_HTML_FIELD_BYTES : MAX_TEXT_FIELD_BYTES;
+      const nextBytes = (fieldByteTotals.get(fieldName) ?? 0) + partBody.byteLength;
+      if (nextBytes > maxFieldBytes) {
+        throw new WriteValidationError(
+          fieldName === 'html'
+            ? 'HTML field exceeds the 5 MB size limit'
+            : `Field "${fieldName}" exceeds the 1 MB size limit`,
+          413
+        );
+      }
+      fieldByteTotals.set(fieldName, nextBytes);
       const value = partBody.toString('utf8');
       const existing = fields.get(fieldName);
       if (existing) {

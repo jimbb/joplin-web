@@ -1,5 +1,9 @@
 import { lookup } from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
+import { Readable } from 'node:stream';
+import zlib from 'node:zlib';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
@@ -18,10 +22,9 @@ export type FetchRemoteFn = (
 ) => Promise<Response>;
 
 const defaultDnsLookup: DnsLookupFn = (hostname) => lookup(hostname, { all: true });
-const defaultFetchRemote: FetchRemoteFn = (url, init) =>
-  fetch(url, { ...init, redirect: 'manual' });
 
-const MAX_CLIP_BYTES = 5 * 1024 * 1024;
+export const MAX_CLIP_BYTES = 5 * 1024 * 1024;
+export const MAX_READABILITY_ELEMS = 25_000;
 const MAX_REDIRECTS = 5;
 const FETCH_TIMEOUT_MS = 15_000;
 export const MAX_CLIP_IMAGES = 50;
@@ -128,6 +131,169 @@ export async function assertSafeRemoteUrl(
   }
 
   return url;
+}
+
+/**
+ * Connect-time `net.LookupFunction` that validates every resolved IP with `isPublicIp` right
+ * before the socket connects, defeating DNS rebinding across initial fetches and redirects.
+ */
+export function createSafeLookup(dnsLookup: DnsLookupFn = defaultDnsLookup): net.LookupFunction {
+  return (hostname, options, callback) => {
+    const normalized = hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+    if (
+      !normalized ||
+      BLOCKED_HOSTNAMES.has(normalized) ||
+      normalized.endsWith('.localhost') ||
+      normalized.endsWith('.local') ||
+      normalized.endsWith('.internal')
+    ) {
+      callback(new WriteValidationError('Refusing private or local network URL', 400), '', 0);
+      return;
+    }
+
+    const familyFilter =
+      typeof options === 'object' && options !== null && (options.family === 4 || options.family === 6)
+        ? options.family
+        : 0;
+    const wantAll = typeof options === 'object' && options !== null && Boolean(options.all);
+
+    const deliver = (addresses: DnsAddress[]) => {
+      if (addresses.length === 0 || addresses.some((entry) => !isPublicIp(entry.address))) {
+        callback(
+          new WriteValidationError('Refusing host resolving to private or reserved IP address', 400),
+          '',
+          0
+        );
+        return;
+      }
+      const filtered = familyFilter ? addresses.filter((entry) => entry.family === familyFilter) : addresses;
+      if (filtered.length === 0) {
+        const err = Object.assign(new Error(`No matching public address for ${hostname}`), {
+          code: 'ENOTFOUND',
+        });
+        callback(err, '', 0);
+        return;
+      }
+      if (wantAll) {
+        callback(
+          null,
+          filtered.map((entry) => ({ address: entry.address, family: entry.family }))
+        );
+      } else {
+        callback(null, filtered[0].address, filtered[0].family);
+      }
+    };
+
+    const ipVersion = net.isIP(normalized);
+    if (ipVersion !== 0) {
+      deliver([{ address: normalized, family: ipVersion }]);
+      return;
+    }
+
+    dnsLookup(normalized).then(
+      (resolved) => deliver(resolved),
+      () => {
+        callback(new WriteValidationError(`Could not resolve hostname: ${normalized}`, 400), '', 0);
+      }
+    );
+  };
+}
+
+/**
+ * Builds an SSRF-safe HTTP(S) fetcher using `node:http`/`node:https` with connect-time DNS
+ * pinning (`createSafeLookup`), no automatic redirect following, and no pooled keep-alive sockets.
+ */
+export function createSafeFetchRemote(dnsLookup: DnsLookupFn = defaultDnsLookup): FetchRemoteFn {
+  const safeLookup = createSafeLookup(dnsLookup);
+  return (rawUrl, init) =>
+    new Promise<Response>((resolve, reject) => {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUrl);
+      } catch {
+        reject(new WriteValidationError('Invalid URL', 400));
+        return;
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        reject(new WriteValidationError('Only http:// and https:// URLs are supported', 400));
+        return;
+      }
+
+      const transport = parsedUrl.protocol === 'https:' ? https : http;
+      let settled = false;
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
+      const req = transport.request(
+        parsedUrl,
+        {
+          method: 'GET',
+          headers: init.headers,
+          lookup: safeLookup,
+          signal: init.signal,
+          agent: false,
+        },
+        (res) => {
+          if (settled) {
+            res.destroy();
+            return;
+          }
+          settled = true;
+
+          const status = res.statusCode ?? 502;
+          const headers = new Headers();
+          for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
+            headers.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
+          }
+
+          if (status < 200 || status > 599) {
+            res.destroy();
+            reject(new WriteValidationError(`Unexpected upstream HTTP status ${status}`, 502));
+            return;
+          }
+
+          if (status === 204 || status === 205 || status === 304 || (status >= 300 && status < 400)) {
+            res.resume();
+            resolve(new Response(null, { status, headers }));
+            return;
+          }
+
+          let bodyStream: Readable = res;
+          const encoding = (headers.get('content-encoding') ?? '').split(',')[0].trim().toLowerCase();
+          if (encoding === 'gzip' || encoding === 'x-gzip') {
+            const gunzip = zlib.createGunzip();
+            res.on('error', (err) => gunzip.destroy(err));
+            res.pipe(gunzip);
+            bodyStream = gunzip;
+            headers.delete('content-length');
+            headers.delete('content-encoding');
+          } else if (encoding === 'deflate') {
+            const inflate = zlib.createInflate();
+            res.on('error', (err) => inflate.destroy(err));
+            res.pipe(inflate);
+            bodyStream = inflate;
+            headers.delete('content-length');
+            headers.delete('content-encoding');
+          } else if (encoding === 'br') {
+            const brotli = zlib.createBrotliDecompress();
+            res.on('error', (err) => brotli.destroy(err));
+            res.pipe(brotli);
+            bodyStream = brotli;
+            headers.delete('content-length');
+            headers.delete('content-encoding');
+          }
+
+          const webStream = Readable.toWeb(bodyStream) as unknown as ReadableStream<Uint8Array>;
+          resolve(new Response(webStream, { status, headers }));
+        }
+      );
+
+      req.on('error', finishReject);
+      req.end();
+    });
 }
 
 async function readResponseBytesWithLimit(
@@ -239,7 +405,7 @@ export async function fetchRemoteImage(
   deps: { dnsLookup?: DnsLookupFn; fetchFn?: FetchRemoteFn; maxBytes?: number } = {}
 ): Promise<{ name: string; mime: string; data: Buffer }> {
   const dnsLookup = deps.dnsLookup ?? defaultDnsLookup;
-  const fetchFn = deps.fetchFn ?? defaultFetchRemote;
+  const fetchFn = deps.fetchFn ?? createSafeFetchRemote(dnsLookup);
   const maxBytes = deps.maxBytes ?? MAX_CLIP_BYTES;
 
   let currentUrl = await assertSafeRemoteUrl(rawUrl, dnsLookup);
@@ -340,13 +506,27 @@ export function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function assertHtmlWithinLimits(html: string): void {
+  if (Buffer.byteLength(html, 'utf8') > MAX_CLIP_BYTES) {
+    throw new WriteValidationError('HTML content exceeds the 5 MB size limit', 413);
+  }
+}
+
+function assertDomElementCount(root: { querySelectorAll(selector: string): { length: number } }): void {
+  if (root.querySelectorAll('*').length > MAX_READABILITY_ELEMS) {
+    throw new WriteValidationError('HTML exceeds maximum element limit', 413);
+  }
+}
+
 /**
  * Converts already-extracted HTML into Markdown using the shared Turndown configuration.
  * Preserves Joplin resource links (`:/<32-hex-id>`) and strips `javascript:` / `vbscript:` links.
  */
 export function htmlToMarkdown(html: string): string {
   if (!html || !html.trim()) return '';
+  assertHtmlWithinLimits(html);
   const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+  assertDomElementCount(document.body);
   for (const el of document.body.querySelectorAll('a[href], img[src]') as unknown as Iterable<{
     hasAttribute(name: string): boolean;
     getAttribute(name: string): string | null;
@@ -369,7 +549,9 @@ export function htmlToMarkdown(html: string): string {
  */
 export function sanitizeClippedHtml(html: string): string {
   if (!html || !html.trim()) return '';
+  assertHtmlWithinLimits(html);
   const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+  assertDomElementCount(document.body);
   for (const el of Array.from(
     document.body.querySelectorAll('script, style, iframe, object, embed, form, noscript, base, meta, link') as unknown as Iterable<{
       remove(): void;
@@ -434,7 +616,9 @@ function pickLargestFromSrcset(srcset: string): string {
 }
 
 export function extractArticleFromHtml(html: string, pageUrl: string): ClippedArticle {
+  assertHtmlWithinLimits(html);
   const { document } = parseHTML(html);
+  assertDomElementCount(document);
 
   // Resolve lazy-load attributes and srcset on <img> before Readability & URL absolutization
   for (const img of document.querySelectorAll('img') as unknown as Iterable<{
@@ -484,9 +668,18 @@ export function extractArticleFromHtml(html: string, pageUrl: string): ClippedAr
     document.querySelector('title')?.textContent?.trim() ||
     '';
 
-  const article = new Readability(
-    document as unknown as ConstructorParameters<typeof Readability>[0]
-  ).parse();
+  let article: ReturnType<Readability['parse']> = null;
+  try {
+    article = new Readability(
+      document as unknown as ConstructorParameters<typeof Readability>[0],
+      { maxElemsToParse: MAX_READABILITY_ELEMS }
+    ).parse();
+  } catch (err) {
+    if (err instanceof Error && /elements found/i.test(err.message)) {
+      throw new WriteValidationError('HTML exceeds maximum element limit', 413);
+    }
+    throw err;
+  }
 
   const turndown = createTurndown();
   const contentHtml = article?.content || document.body?.innerHTML || '';
@@ -610,7 +803,7 @@ export async function fetchAndClipUrl(
   deps: { dnsLookup?: DnsLookupFn; fetchFn?: FetchRemoteFn; uploadImage?: UploadClipImageFn } = {}
 ): Promise<ClippedArticle> {
   const dnsLookup = deps.dnsLookup ?? defaultDnsLookup;
-  const fetchFn = deps.fetchFn ?? defaultFetchRemote;
+  const fetchFn = deps.fetchFn ?? createSafeFetchRemote(dnsLookup);
 
   let currentUrl = await assertSafeRemoteUrl(rawUrl, dnsLookup);
   const controller = new AbortController();
