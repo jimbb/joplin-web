@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { encodeBase32 } from './totp.js';
@@ -18,10 +18,16 @@ export const LOCKOUT_MAX_MS = 60 * 60 * 1000;
 const MAX_PENDING_LOGINS = 1000;
 const MAX_TRUSTED_DEVICES = 50;
 export const MAX_REMEMBER_ENTRIES_PER_USER = 20;
+export const MAX_SHARE_TOKENS_PER_USER = 10;
+export const SHARE_TOKEN_PREFIX = 'jw_';
+export const SHARE_TOKEN_TOUCH_THROTTLE_MS = 60 * 1000;
 const SESSIONS_FILE = 'sessions.json';
 const REMEMBER_FILE = 'remember.json';
+const SHARE_TOKENS_FILE = 'share-tokens.json';
 const REMEMBER_ID_BYTES = 16;
 const REMEMBER_KEY_BYTES = 32;
+const SHARE_TOKEN_BYTES = 32;
+const SHARE_TOKEN_HKDF_INFO = 'joplin-web:share-token:v1';
 const REMEMBER_IV_BYTES = 12;
 const REMEMBER_TAG_BYTES = 16;
 
@@ -77,17 +83,30 @@ export interface WebAuthnChallengeRecord {
   kind: 'register' | 'authenticate' | 'step-up';
 }
 
-export interface StoredRememberEntry {
-  idHash: string;
-  userId: string;
-  email: string;
+export interface EncryptedCredentials {
   iv: string;
   ciphertext: string;
   tag: string;
+}
+
+export interface StoredRememberEntry extends EncryptedCredentials {
+  idHash: string;
+  userId: string;
+  email: string;
   createdAt: number;
   expiresAt: number;
   userAgent: string;
   lastUsedAt: number;
+}
+
+export interface StoredShareToken extends EncryptedCredentials {
+  id: string;
+  tokenHash: string;
+  userId: string;
+  email: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
 }
 
 export interface PendingRememberMe {
@@ -131,6 +150,145 @@ function rememberAad(idHash: string, userId: string): Buffer {
   return Buffer.from(`${idHash}:${userId}`, 'utf8');
 }
 
+function shareTokenAad(id: string, tokenHash: string, userId: string): Buffer {
+  return Buffer.from(`share-token:${id}:${tokenHash}:${userId}`, 'utf8');
+}
+
+/**
+ * Encrypts `{ email, password }` with AES-256-GCM under a 32-byte key and bound AAD.
+ * Shared by remember-me entries and personal share tokens so the server alone cannot decrypt them.
+ */
+export function encryptCredentials(
+  creds: { email: string; password: string },
+  key: Buffer,
+  aad: Buffer
+): EncryptedCredentials {
+  if (key.length !== REMEMBER_KEY_BYTES) {
+    throw new Error('Encryption key must be 32 bytes');
+  }
+  const iv = randomBytes(REMEMBER_IV_BYTES);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(aad);
+  const plaintext = JSON.stringify({ email: creds.email, password: creds.password });
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    iv: iv.toString('base64url'),
+    ciphertext: ciphertext.toString('base64url'),
+    tag: tag.toString('base64url'),
+  };
+}
+
+/**
+ * Decrypts an AES-256-GCM credential envelope with the caller-provided 32-byte key and AAD.
+ * Returns null if the key, IV, tag, AAD, or ciphertext is invalid.
+ */
+export function decryptCredentials(
+  encrypted: EncryptedCredentials,
+  key: Buffer,
+  aad: Buffer
+): { email: string; password: string } | null {
+  if (key.length !== REMEMBER_KEY_BYTES) return null;
+  try {
+    const iv = Buffer.from(encrypted.iv, 'base64url');
+    const tag = Buffer.from(encrypted.tag, 'base64url');
+    const ciphertext = Buffer.from(encrypted.ciphertext, 'base64url');
+    if (iv.length !== REMEMBER_IV_BYTES || tag.length !== REMEMBER_TAG_BYTES) return null;
+
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(aad);
+    decipher.setAuthTag(tag);
+    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(plaintext) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const { email, password } = parsed as { email?: unknown; password?: unknown };
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) return null;
+    return { email, password };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Quick prefix check used by session auth middleware so `jw_...` share tokens are rejected
+ * immediately without ever being forwarded to Joplin Server.
+ */
+export function isShareTokenLike(token: string): boolean {
+  return token.startsWith(SHARE_TOKEN_PREFIX) && token.length >= 20;
+}
+
+function deriveShareTokenKey(rawBytes: Buffer): Buffer {
+  return Buffer.from(hkdfSync('sha256', rawBytes, Buffer.alloc(0), SHARE_TOKEN_HKDF_INFO, REMEMBER_KEY_BYTES));
+}
+
+/**
+ * Parses a personal share token of the form `jw_<base64url(32 bytes)>` into its SHA-256 lookup hash
+ * and domain-separated 32-byte AES-256-GCM key. Returns null for any malformed token.
+ */
+export function parseShareToken(raw: string): { tokenHash: string; key: Buffer } | null {
+  if (!raw || raw.length !== SHARE_TOKEN_PREFIX.length + 43 || !raw.startsWith(SHARE_TOKEN_PREFIX)) {
+    return null;
+  }
+  const encoded = raw.slice(SHARE_TOKEN_PREFIX.length);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(encoded)) return null;
+  const rawBytes = Buffer.from(encoded, 'base64url');
+  if (rawBytes.length !== SHARE_TOKEN_BYTES || rawBytes.toString('base64url') !== encoded) {
+    return null;
+  }
+  return {
+    tokenHash: hashToken(raw),
+    key: deriveShareTokenKey(rawBytes),
+  };
+}
+
+/**
+ * Generates a personal share token (`jw_` + 32 random bytes base64url) and encrypts the user's
+ * Joplin credentials under a key derived from the token itself. The raw token is returned once
+ * and never stored on disk.
+ */
+export function prepareShareTokenEntry(input: {
+  userId: string;
+  email: string;
+  password: string;
+  name: string;
+  now?: number;
+}): { token: string; entry: StoredShareToken } {
+  const now = input.now ?? Date.now();
+  const id = randomBytes(REMEMBER_ID_BYTES).toString('hex');
+  const rawBytes = randomBytes(SHARE_TOKEN_BYTES);
+  const token = `${SHARE_TOKEN_PREFIX}${rawBytes.toString('base64url')}`;
+  const tokenHash = hashToken(token);
+  const key = deriveShareTokenKey(rawBytes);
+  const encrypted = encryptCredentials(
+    { email: input.email, password: input.password },
+    key,
+    shareTokenAad(id, tokenHash, input.userId)
+  );
+  return {
+    token,
+    entry: {
+      id,
+      tokenHash,
+      userId: input.userId,
+      email: input.email,
+      name: input.name,
+      ...encrypted,
+      createdAt: now,
+      lastUsedAt: null,
+    },
+  };
+}
+
+/**
+ * Decrypts a persisted share token entry using the key derived from the caller's Bearer token.
+ */
+export function decryptShareTokenEntry(
+  entry: StoredShareToken,
+  key: Buffer
+): { email: string; password: string } | null {
+  return decryptCredentials(entry, key, shareTokenAad(entry.id, entry.tokenHash, entry.userId));
+}
+
 /**
  * Parses a remember-me cookie of the form `base64url(id).base64url(K)` where `id` is 16 bytes
  * and `K` is 32 bytes. Returns null for any malformed value.
@@ -172,22 +330,18 @@ export function prepareRememberEntry(input: {
   const now = input.now ?? Date.now();
   const id = randomBytes(REMEMBER_ID_BYTES);
   const key = randomBytes(REMEMBER_KEY_BYTES);
-  const iv = randomBytes(REMEMBER_IV_BYTES);
   const idHash = createHash('sha256').update(id).digest('hex');
-
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(rememberAad(idHash, input.userId));
-  const plaintext = JSON.stringify({ email: input.email, password: input.password });
-  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
+  const encrypted = encryptCredentials(
+    { email: input.email, password: input.password },
+    key,
+    rememberAad(idHash, input.userId)
+  );
 
   const entry: StoredRememberEntry = {
     idHash,
     userId: input.userId,
     email: input.email,
-    iv: iv.toString('base64url'),
-    ciphertext: ciphertext.toString('base64url'),
-    tag: tag.toString('base64url'),
+    ...encrypted,
     createdAt: now,
     expiresAt: now + REMEMBER_ME_TTL_MS,
     userAgent: summarizeUserAgent(input.userAgent),
@@ -208,25 +362,7 @@ export function decryptRememberEntry(
   entry: StoredRememberEntry,
   key: Buffer
 ): { email: string; password: string } | null {
-  if (key.length !== REMEMBER_KEY_BYTES) return null;
-  try {
-    const iv = Buffer.from(entry.iv, 'base64url');
-    const tag = Buffer.from(entry.tag, 'base64url');
-    const ciphertext = Buffer.from(entry.ciphertext, 'base64url');
-    if (iv.length !== REMEMBER_IV_BYTES || tag.length !== REMEMBER_TAG_BYTES) return null;
-
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAAD(rememberAad(entry.idHash, entry.userId));
-    decipher.setAuthTag(tag);
-    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-    const parsed = JSON.parse(plaintext) as unknown;
-    if (!parsed || typeof parsed !== 'object') return null;
-    const { email, password } = parsed as { email?: unknown; password?: unknown };
-    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) return null;
-    return { email, password };
-  } catch {
-    return null;
-  }
+  return decryptCredentials(entry, key, rememberAad(entry.idHash, entry.userId));
 }
 
 /**
@@ -432,6 +568,13 @@ function validateUserRecord(raw: unknown, expectedUserId: string): UserTwoFactor
   };
 }
 
+export class ShareTokenLimitError extends Error {
+  constructor() {
+    super(`Maximum of ${MAX_SHARE_TOKENS_PER_USER} share tokens reached. Revoke an unused token first.`);
+    this.name = 'ShareTokenLimitError';
+  }
+}
+
 /**
  * Manages persistent 2FA enrollments, session bindings, pending logins, and ephemeral challenges.
  */
@@ -439,6 +582,8 @@ export class TwoFactorStore {
   private readonly cacheDir: string | null;
   private readonly userLocks = new Map<string, Promise<unknown>>();
   private rememberLock: Promise<unknown> = Promise.resolve();
+  private shareTokenLock: Promise<unknown> = Promise.resolve();
+  private readonly shareTokenLastUsed = new Map<string, number>();
   private readonly pendingLogins = new Map<string, PendingLogin>();
   private readonly inMemorySessions = new Map<string, SessionRecord>();
   private sessionsLoaded = false;
@@ -449,10 +594,17 @@ export class TwoFactorStore {
 
   /** Called after every recorded (fully signed-in) session, e.g. to share the user's note cache */
   private readonly onSessionRecorded?: (sessionId: string, userId: string) => void;
+  /** Called after one or more share tokens are revoked so cached upstream sessions can be dropped */
+  private readonly onShareTokensRevoked?: (tokenHashes: string[]) => Promise<void> | void;
 
-  constructor(cacheDir: string | null, onSessionRecorded?: (sessionId: string, userId: string) => void) {
+  constructor(
+    cacheDir: string | null,
+    onSessionRecorded?: (sessionId: string, userId: string) => void,
+    onShareTokensRevoked?: (tokenHashes: string[]) => Promise<void> | void
+  ) {
     this.cacheDir = cacheDir;
     this.onSessionRecorded = onSessionRecorded;
+    this.onShareTokensRevoked = onShareTokensRevoked;
   }
 
   /**
@@ -1171,6 +1323,245 @@ export class TwoFactorStore {
       }
       return removed;
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Personal Share Token Store (CACHE_DIR/auth/share-tokens.json)
+  // ---------------------------------------------------------------------------
+
+  private shareTokensFilePath(): string | null {
+    return this.cacheDir ? path.join(authDirPath(this.cacheDir), SHARE_TOKENS_FILE) : null;
+  }
+
+  private async withShareTokenLock<T>(fn: () => Promise<T> | T): Promise<T> {
+    const prev = this.shareTokenLock;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chain = prev.then(() => gate);
+    this.shareTokenLock = chain;
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  private readShareTokens(): Record<string, StoredShareToken> {
+    const filePath = this.shareTokensFilePath();
+    if (!filePath) return Object.create(null) as Record<string, StoredShareToken>;
+    let text: string;
+    try {
+      text = readFileSync(filePath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return Object.create(null) as Record<string, StoredShareToken>;
+      }
+      throw err;
+    }
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid share-tokens store: expected object');
+    }
+    const obj = parsed as Record<string, unknown>;
+    const out: Record<string, StoredShareToken> = Object.create(null);
+    for (const key of Object.keys(obj)) {
+      const entry = obj[key] as Partial<StoredShareToken> | undefined;
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        typeof entry.id === 'string' &&
+        typeof entry.tokenHash === 'string' &&
+        entry.tokenHash === key &&
+        /^[0-9a-f]{64}$/.test(entry.tokenHash) &&
+        typeof entry.userId === 'string' &&
+        typeof entry.email === 'string' &&
+        typeof entry.name === 'string' &&
+        typeof entry.iv === 'string' &&
+        typeof entry.ciphertext === 'string' &&
+        typeof entry.tag === 'string' &&
+        typeof entry.createdAt === 'number' &&
+        (entry.lastUsedAt === null || typeof entry.lastUsedAt === 'number')
+      ) {
+        out[key] = entry as StoredShareToken;
+      }
+    }
+    return out;
+  }
+
+  private writeShareTokens(entries: Record<string, StoredShareToken>): void {
+    const filePath = this.shareTokensFilePath();
+    if (!filePath) {
+      throw new Error('CACHE_DIR must be configured to persist share tokens');
+    }
+    this.ensureAuthDir();
+    atomicWriteJson(filePath, entries);
+  }
+
+  /**
+   * Counts active share tokens for `userId` (used for early limit checks before verifying credentials).
+   */
+  public countShareTokensForUser(userId: string): number {
+    if (!this.cacheDir) return 0;
+    const entries = this.readShareTokens();
+    let count = 0;
+    for (const entry of Object.values(entries)) {
+      if (entry.userId === userId) count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * Creates and persists a new personal share token (`jw_` + 32 random bytes base64url) whose
+   * credentials are encrypted under a key derived from the token itself. Throws
+   * `ShareTokenLimitError` when the user already has `MAX_SHARE_TOKENS_PER_USER` tokens.
+   */
+  public async createShareToken(input: {
+    userId: string;
+    email: string;
+    password: string;
+    name: string;
+    now?: number;
+  }): Promise<{ token: string; entry: StoredShareToken }> {
+    return this.withShareTokenLock(() => {
+      const entries = this.readShareTokens();
+      let existingCount = 0;
+      for (const entry of Object.values(entries)) {
+        if (entry.userId === input.userId) existingCount += 1;
+      }
+      if (existingCount >= MAX_SHARE_TOKENS_PER_USER) {
+        throw new ShareTokenLimitError();
+      }
+      const prepared = prepareShareTokenEntry(input);
+      entries[prepared.entry.tokenHash] = prepared.entry;
+      this.writeShareTokens(entries);
+      return prepared;
+    });
+  }
+
+  /**
+   * Looks up a persisted share token by SHA-256 hash using constant-time comparison across stored
+   * hashes (never short-circuits on a match).
+   */
+  public findShareTokenByHash(tokenHash: string): StoredShareToken | null {
+    if (!this.cacheDir || !/^[0-9a-f]{64}$/.test(tokenHash)) return null;
+    const entries = this.readShareTokens();
+    const candidateBuf = Buffer.from(tokenHash, 'hex');
+    let matched: StoredShareToken | null = null;
+    for (const entry of Object.values(entries)) {
+      const storedBuf = Buffer.from(entry.tokenHash, 'hex');
+      if (storedBuf.length === candidateBuf.length && timingSafeEqual(storedBuf, candidateBuf)) {
+        matched = entry;
+      }
+    }
+    return matched;
+  }
+
+  /**
+   * Lists share tokens for `userId` (newest first), merging any recent throttled in-memory
+   * `lastUsedAt` timestamps. Never exposes raw tokens, hashes, or ciphertext.
+   */
+  public listShareTokensForUser(userId: string): StoredShareToken[] {
+    if (!this.cacheDir) return [];
+    const entries = this.readShareTokens();
+    return Object.values(entries)
+      .filter((entry) => entry.userId === userId)
+      .map((entry) => {
+        const memLastUsed = this.shareTokenLastUsed.get(entry.tokenHash);
+        const lastUsedAt =
+          memLastUsed !== undefined && (entry.lastUsedAt === null || memLastUsed > entry.lastUsedAt)
+            ? memLastUsed
+            : entry.lastUsedAt;
+        return lastUsedAt === entry.lastUsedAt ? entry : { ...entry, lastUsedAt };
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  /**
+   * Updates `lastUsedAt` for an active share token. Writes immediately on first use (when
+   * `lastUsedAt` is null) and throttles subsequent disk writes to once per `throttleMs`.
+   */
+  public async touchShareToken(
+    tokenHash: string,
+    now = Date.now(),
+    throttleMs = SHARE_TOKEN_TOUCH_THROTTLE_MS
+  ): Promise<boolean> {
+    if (!this.cacheDir || !/^[0-9a-f]{64}$/.test(tokenHash)) return false;
+    const current = this.findShareTokenByHash(tokenHash);
+    if (!current) return false;
+    this.shareTokenLastUsed.set(tokenHash, now);
+    if (current.lastUsedAt !== null && now - current.lastUsedAt < throttleMs) {
+      return true;
+    }
+    return this.withShareTokenLock(() => {
+      const entries = this.readShareTokens();
+      const existing = entries[tokenHash];
+      if (!existing) {
+        this.shareTokenLastUsed.delete(tokenHash);
+        return false;
+      }
+      if (existing.lastUsedAt !== null && now - existing.lastUsedAt < throttleMs) {
+        return true;
+      }
+      entries[tokenHash] = { ...existing, lastUsedAt: now };
+      this.writeShareTokens(entries);
+      return true;
+    });
+  }
+
+  /**
+   * Revokes a single share token owned by `userId` by its public `id` and notifies listeners so
+   * any cached upstream Joplin session is terminated.
+   */
+  public async deleteShareTokenForUser(userId: string, id: string): Promise<boolean> {
+    if (!this.cacheDir || !/^[0-9a-f]{32}$/.test(id)) return false;
+    const revokedHash = await this.withShareTokenLock(() => {
+      const entries = this.readShareTokens();
+      let foundHash: string | null = null;
+      for (const [hash, entry] of Object.entries(entries)) {
+        if (entry.userId === userId && entry.id === id) {
+          foundHash = hash;
+          break;
+        }
+      }
+      if (!foundHash) return null;
+      delete entries[foundHash];
+      this.shareTokenLastUsed.delete(foundHash);
+      this.writeShareTokens(entries);
+      return foundHash;
+    });
+    if (!revokedHash) return false;
+    await this.onShareTokensRevoked?.([revokedHash]);
+    return true;
+  }
+
+  /**
+   * Revokes all share tokens owned by `userId` (called on revoke-all, trusted-device reset, and
+   * 2FA factor changes) and notifies listeners to end any cached upstream Joplin sessions.
+   */
+  public async deleteAllShareTokensForUser(userId: string): Promise<number> {
+    if (!this.cacheDir) return 0;
+    const revokedHashes = await this.withShareTokenLock(() => {
+      const entries = this.readShareTokens();
+      const removed: string[] = [];
+      for (const hash of Object.keys(entries)) {
+        if (entries[hash].userId === userId) {
+          delete entries[hash];
+          this.shareTokenLastUsed.delete(hash);
+          removed.push(hash);
+        }
+      }
+      if (removed.length > 0) {
+        this.writeShareTokens(entries);
+      }
+      return removed;
+    });
+    if (revokedHashes.length > 0) {
+      await this.onShareTokensRevoked?.(revokedHashes);
+    }
+    return revokedHashes.length;
   }
 
   // ---------------------------------------------------------------------------

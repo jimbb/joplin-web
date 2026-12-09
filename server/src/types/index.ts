@@ -690,9 +690,27 @@ export interface RestoredSessionResult {
   email: string;
 }
 
+export interface ShareTokenSessionEntry {
+  sessionId: string;
+  userId: string;
+  obtainedAt: number;
+}
+
+export type InboxNoteKind = 'article' | 'bookmark' | 'text' | 'files';
+
+export interface InboxSaveResponse {
+  id: string;
+  title: string;
+  notebook: string;
+  kind: InboxNoteKind;
+  message: string;
+}
+
 export interface AppAuthState {
   validationCache: Map<string, { isValid: boolean; validatedAt: number }>;
   rememberRestoreInFlight: Map<string, Promise<RestoredSessionResult>>;
+  shareTokenSessions: Map<string, ShareTokenSessionEntry>;
+  shareTokenLoginInFlight: Map<string, Promise<ShareTokenSessionEntry>>;
 }
 
 /**

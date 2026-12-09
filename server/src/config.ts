@@ -66,6 +66,8 @@ export interface AppConfig {
   ocrInlineWaitMs: number;
   /** Transcription model name used via AI_BASE_URL (AI_TRANSCRIBE_MODEL; 'off'/'none'/'false' disables) */
   aiTranscribeModel: string | null;
+  /** Optional default notebook title or id for POST /api/inbox (INBOX_NOTEBOOK) */
+  inboxNotebook: string | null;
   /** Allowed Chrome extension IDs for the browser clipper (CLIPPER_EXTENSION_IDS, comma-separated) */
   clipperExtensionIds: string[];
 }
@@ -399,6 +401,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     scanStatusFake: parseBoolean('SCAN_STATUS_FAKE', env.SCAN_STATUS_FAKE, false),
     ocrInlineWaitMs: parseNonNegativeInt('OCR_INLINE_WAIT_MS', env.OCR_INLINE_WAIT_MS, 4000),
     aiTranscribeModel: parseAiTranscribeModel(env.AI_TRANSCRIBE_MODEL, aiBaseUrl, aiModel),
+    inboxNotebook: env.INBOX_NOTEBOOK?.trim() || null,
     clipperExtensionIds: parseClipperExtensionIds(env.CLIPPER_EXTENSION_IDS),
   };
 }

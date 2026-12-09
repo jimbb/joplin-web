@@ -431,6 +431,7 @@ export function createTwoFactorRouter(config: AppConfig, store: TwoFactorStore):
           record.recoveryCodes = generated.hashedCodes;
           record.trustedDevices = [];
           await store.deleteAllRememberEntriesForUser(ctx.userId);
+          await store.deleteAllShareTokensForUser(ctx.userId);
           generatedRecoveryCodes = generated.plaintextCodes;
         }
 
@@ -622,6 +623,7 @@ export function createTwoFactorRouter(config: AppConfig, store: TwoFactorStore):
           record.recoveryCodes = generated.hashedCodes;
           record.trustedDevices = [];
           await store.deleteAllRememberEntriesForUser(ctx.userId);
+          await store.deleteAllShareTokensForUser(ctx.userId);
           generatedRecoveryCodes = generated.plaintextCodes;
         }
 
@@ -1149,6 +1151,7 @@ export function createTwoFactorRouter(config: AppConfig, store: TwoFactorStore):
       }
       store.saveUserRecord(record);
       await store.deleteAllRememberEntriesForUser(ctx.userId);
+      await store.deleteAllShareTokensForUser(ctx.userId);
       return 'removed' as const;
     });
 
@@ -1237,6 +1240,7 @@ export function createTwoFactorRouter(config: AppConfig, store: TwoFactorStore):
       }
       store.saveUserRecord(record);
       await store.deleteAllRememberEntriesForUser(ctx.userId);
+      await store.deleteAllShareTokensForUser(ctx.userId);
       return 'removed' as const;
     });
 
@@ -1309,6 +1313,7 @@ export function createTwoFactorRouter(config: AppConfig, store: TwoFactorStore):
         store.saveUserRecord(record);
       }
       await store.deleteAllRememberEntriesForUser(ctx.userId);
+      await store.deleteAllShareTokensForUser(ctx.userId);
     });
 
     clearTrustedDeviceCookies(res);

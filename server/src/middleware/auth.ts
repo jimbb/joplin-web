@@ -19,6 +19,7 @@ import { noteCache } from '../services/note-cache.js';
 import {
   decryptRememberEntry,
   hasPrimaryFactor,
+  isShareTokenLike,
   parseRememberCookie,
   TwoFactorStore,
 } from '../services/two-factor-store.js';
@@ -47,9 +48,34 @@ const fallbackRememberRestoreInFlight = new Map<string, Promise<RestoredSessionR
 /** Above this size, expired entries are dropped before a new one is added */
 const MAX_CACHED_VALIDATIONS = 1000;
 
-/** Creates an isolated session validation cache and remember-me single-flight map for one createApp() instance */
+/** Creates an isolated session validation cache, remember-me single-flight map, and share-token session cache for one createApp() instance */
 export function createAppAuthState(): AppAuthState {
-  return { validationCache: new Map(), rememberRestoreInFlight: new Map() };
+  return {
+    validationCache: new Map(),
+    rememberRestoreInFlight: new Map(),
+    shareTokenSessions: new Map(),
+    shareTokenLoginInFlight: new Map(),
+  };
+}
+
+/**
+ * Evicts cached upstream Joplin sessions for revoked share tokens, clears their note cache links,
+ * and ends the upstream Joplin sessions best-effort.
+ */
+export async function evictShareTokenSessions(
+  authState: AppAuthState,
+  tokenHashes: string[]
+): Promise<void> {
+  const sessionIds: string[] = [];
+  for (const hash of tokenHashes) {
+    const cached = authState.shareTokenSessions.get(hash);
+    if (cached) {
+      authState.shareTokenSessions.delete(hash);
+      noteCache.clearCache(cached.sessionId);
+      sessionIds.push(cached.sessionId);
+    }
+  }
+  await Promise.all(sessionIds.map((id) => endJoplinSessionSafe(id)));
 }
 
 /**
@@ -370,6 +396,13 @@ export async function authenticateSession(req: Request, res: Response): Promise<
 
     if (!sessionId) {
       return tryRememberRestore(undefined, 'Unauthorized: Missing session. Please sign in.');
+    }
+
+    // Personal share tokens (`jw_...`) are strictly scoped to POST /api/inbox and must never be
+    // accepted on any other route or forwarded upstream to Joplin Server.
+    if (isShareTokenLike(sessionId)) {
+      res.status(401).json({ error: 'Unauthorized: Share tokens can only be used with /api/inbox' });
+      return false;
     }
 
     if (!isWellFormedToken(sessionId)) {

@@ -28,9 +28,12 @@ import {
   getEnrolledMethods,
   getLockoutRetryAfterSeconds,
   hasPrimaryFactor,
+  isShareTokenLike,
+  MAX_SHARE_TOKENS_PER_USER,
   parseRememberCookie,
   prepareRememberEntry,
   recordFailedSecondFactor,
+  ShareTokenLimitError,
   type TwoFactorMethod,
   TwoFactorStore,
 } from '../services/two-factor-store.js';
@@ -358,8 +361,8 @@ export function createAuthRouter(
     clearPendingCookies(res);
     clearRememberCookies(res);
 
-    // Malformed tokens are never cached or sent upstream (unauthenticated callers could flood both)
-    if (sessionId && isWellFormedToken(sessionId)) {
+    // Malformed tokens and personal share tokens are never cached or sent upstream
+    if (sessionId && !isShareTokenLike(sessionId) && isWellFormedToken(sessionId)) {
       console.log(`[AuthRoute] Logging out session: ${sessionId.substring(0, 8)}...`);
       invalidateSessionValidation(sessionId, req.authState, activeStore);
       noteCache.clearCache(sessionId);
@@ -446,6 +449,136 @@ export function createAuthRouter(
     }
     if (currentIdHash !== null && req.params.id === currentIdHash) {
       clearRememberCookies(res);
+    }
+    res.status(200).json({ removed: true });
+  });
+
+  /**
+   * GET /api/auth/share-tokens
+   * Lists active personal share tokens for the signed-in user (never exposes raw tokens or hashes).
+   */
+  router.get('/share-tokens', requireAuth, (req, res) => {
+    if (!config.cacheDir || !req.userId) {
+      res.status(503).json({ error: 'Share tokens require CACHE_DIR to be configured on the server.' });
+      return;
+    }
+    const activeStore = req.twoFactorStore ?? store;
+    const tokens = activeStore.listShareTokensForUser(req.userId).map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      createdAt: entry.createdAt,
+      lastUsedAt: entry.lastUsedAt,
+    }));
+    res.status(200).json({ tokens });
+  });
+
+  /**
+   * POST /api/auth/share-tokens
+   * Creates a personal share token for POST /api/inbox. Requires step-up when 2FA is enrolled and
+   * verifies the user's Joplin password against Joplin Server before encrypting it under a key
+   * derived from the new token. The raw token is returned once.
+   */
+  router.post('/share-tokens', async (req, res) => {
+    const activeStore = req.twoFactorStore ?? store;
+    const ctx = await requireStepUpSession(req, res, config, activeStore);
+    if (!ctx) return;
+
+    const { name, password } = (req.body ?? {}) as { name?: unknown; password?: unknown };
+    if (typeof name !== 'string' || !name.trim()) {
+      res.status(400).json({ error: 'Token name is required.' });
+      return;
+    }
+    if (typeof password !== 'string' || !password) {
+      res.status(400).json({ error: 'Joplin password is required to create a share token.' });
+      return;
+    }
+    const email = req.userEmail?.trim();
+    if (!email) {
+      res.status(400).json({ error: 'Account email is unavailable for this session. Please sign in again.' });
+      return;
+    }
+
+    const cleanName = name.trim().slice(0, 64);
+    if (activeStore.countShareTokensForUser(ctx.userId) >= MAX_SHARE_TOKENS_PER_USER) {
+      res.status(400).json({
+        error: `Maximum of ${MAX_SHARE_TOKENS_PER_USER} share tokens reached. Revoke an unused token first.`,
+      });
+      return;
+    }
+
+    // Verify the Joplin password against Joplin Server and close the temporary verification session
+    let verifiedSession: { sessionId: string; userId: string };
+    try {
+      verifiedSession = await joplinApi.createSession(email, password);
+    } catch (err) {
+      if (err instanceof JoplinAuthError) {
+        // Return 400 (not 401) so the browser's active session is not treated as expired
+        res.status(400).json({ error: 'Invalid Joplin password.' });
+        return;
+      }
+      throw err;
+    }
+
+    try {
+      if (verifiedSession.userId !== ctx.userId) {
+        res.status(400).json({ error: 'Invalid Joplin password.' });
+        return;
+      }
+    } finally {
+      await endJoplinSessionSafe(verifiedSession.sessionId);
+    }
+
+    try {
+      const created = await activeStore.createShareToken({
+        userId: ctx.userId,
+        email,
+        password,
+        name: cleanName,
+      });
+      res.status(201).json({
+        token: created.token,
+        entry: {
+          id: created.entry.id,
+          name: created.entry.name,
+          createdAt: created.entry.createdAt,
+          lastUsedAt: created.entry.lastUsedAt,
+        },
+      });
+    } catch (err) {
+      if (err instanceof ShareTokenLimitError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  /**
+   * DELETE /api/auth/share-tokens
+   * Revokes all personal share tokens for the signed-in user (requires step-up when 2FA is active).
+   */
+  router.delete('/share-tokens', async (req, res) => {
+    const activeStore = req.twoFactorStore ?? store;
+    const ctx = await requireStepUpSession(req, res, config, activeStore);
+    if (!ctx) return;
+
+    await activeStore.deleteAllShareTokensForUser(ctx.userId);
+    res.status(200).json({ revokedAll: true });
+  });
+
+  /**
+   * DELETE /api/auth/share-tokens/:id
+   * Revokes a single personal share token owned by the signed-in user (requires step-up when 2FA is active).
+   */
+  router.delete('/share-tokens/:id', async (req, res) => {
+    const activeStore = req.twoFactorStore ?? store;
+    const ctx = await requireStepUpSession(req, res, config, activeStore);
+    if (!ctx) return;
+
+    const removed = await activeStore.deleteShareTokenForUser(ctx.userId, req.params.id);
+    if (!removed) {
+      res.status(404).json({ error: 'Share token not found.' });
+      return;
     }
     res.status(200).json({ removed: true });
   });
