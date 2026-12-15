@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,31 @@ const TINY_PNG = Buffer.from(
 
 // 1x1 transparent GIF placeholder used for lazy-loaded image testing
 const PLACEHOLDER_GIF_DATA_URI = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=";
+
+// Minimal valid 1-page PDF 1.4 with accurate xref offsets
+function buildMinimalPdf(): Buffer {
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n",
+  ];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(out, "ascii"));
+    out += obj;
+  }
+  const xrefPos = Buffer.byteLength(out, "ascii");
+  out += `xref\n0 ${objects.length + 1}\n`;
+  out += "0000000000 65535 f \n";
+  for (let i = 1; i <= objects.length; i++) {
+    out += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return Buffer.from(out, "ascii");
+}
+
+const MINIMAL_PDF = buildMinimalPdf();
 
 // Lightweight browser DOM typings for page.evaluate() (tsconfig.node.json excludes DOM lib)
 interface DomRectLike {
@@ -166,6 +191,61 @@ async function startFixtureServer(): Promise<{ url: string; close: () => Promise
     if (reqPath === "/hero.png" || reqPath === "/lazy.png" || reqPath === "/og.png") {
       res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
       res.end(TINY_PNG);
+      return;
+    }
+    if (reqPath === "/doc.pdf") {
+      res.writeHead(200, { "Content-Type": "application/pdf", "Cache-Control": "no-store" });
+      res.end(MINIMAL_PDF);
+      return;
+    }
+    if (reqPath === "/download") {
+      res.writeHead(200, {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": 'inline; filename="Quarterly Report.pdf"',
+        "Cache-Control": "no-store",
+      });
+      res.end(MINIMAL_PDF);
+      return;
+    }
+    if (reqPath === "/download-utf8") {
+      res.writeHead(200, {
+        "Content-Type": "application/pdf",
+        "Content-Disposition":
+          "inline; filename=\"fallback.pdf\"; filename*=UTF-8''Budget%202026.pdf",
+        "Cache-Control": "no-store",
+      });
+      res.end(MINIMAL_PDF);
+      return;
+    }
+    if (reqPath === "/not-a-pdf.pdf") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign In Required</title></head><body><h1>Please sign in</h1><p>This endpoint returned HTML instead of a PDF.</p></body></html>`
+      );
+      return;
+    }
+    if (reqPath === "/oversized.pdf") {
+      if (req.headers["sec-fetch-mode"] === "navigate") {
+        // Serve a small valid PDF for browser navigation so the tab stays open as a PDF tab
+        res.writeHead(200, { "Content-Type": "application/pdf", "Cache-Control": "no-store" });
+        res.end(MINIMAL_PDF);
+        return;
+      }
+      // For the extension's download fetch, advertise 26 MB via Content-Length and let the client abort
+      res.writeHead(200, {
+        "Content-Type": "application/pdf",
+        "Content-Length": String(26 * 1024 * 1024),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      });
+      res.flushHeaders();
+      res.write(MINIMAL_PDF);
+      const timer = setTimeout(() => res.destroy(), 10_000);
+      timer.unref();
+      req.on("close", () => {
+        clearTimeout(timer);
+        res.destroy();
+      });
       return;
     }
     if (reqPath === "/fixture.css") {
@@ -390,6 +470,7 @@ interface ClippedNoteResponse {
   parentId: string;
   markupLanguage: number;
   tags: Array<{ id: string; title: string }>;
+  properties?: Record<string, string>;
 }
 
 async function fetchNote(appPage: Page, noteId: string): Promise<ClippedNoteResponse> {
@@ -398,6 +479,28 @@ async function fetchNote(appPage: Page, noteId: string): Promise<ClippedNoteResp
     if (!res.ok) throw new Error(`GET /api/notes/${id} failed: ${res.status}`);
     return (await res.json()) as ClippedNoteResponse;
   }, noteId);
+}
+
+async function fetchAllNoteIds(appPage: Page): Promise<string[]> {
+  return appPage.evaluate(async () => {
+    const res = await fetch("/api/notes", { credentials: "include" });
+    if (!res.ok) throw new Error(`GET /api/notes failed: ${res.status}`);
+    const data = (await res.json()) as { notes?: Array<{ id: string }> } | Array<{ id: string }>;
+    const list = Array.isArray(data) ? data : data.notes || [];
+    return list.map((n) => n.id).sort();
+  });
+}
+
+async function fetchResourceBytes(appPage: Page, resId: string) {
+  return appPage.evaluate(async (id) => {
+    const res = await fetch(`/api/resources/${id}`, { credentials: "include" });
+    const buf = await res.arrayBuffer();
+    return {
+      status: res.status,
+      contentType: res.headers.get("content-type"),
+      bytes: Array.from(new Uint8Array(buf)),
+    };
+  }, resId);
 }
 
 async function fetchResourceWithDimensions(appPage: Page, resId: string) {
@@ -598,6 +701,7 @@ test.describe("Clip to Joplin Web browser extension", () => {
         // --- Mode 1: Article ---
         {
           const panel = await openPanelForTab(context, extensionId, fixtureTabId);
+          await expect(panel.locator('button[data-mode="pdf"]')).toBeHidden();
           await expect(panel.locator('button[data-mode="selection"]')).toBeDisabled();
           await panel.locator('button[data-mode="article"]').click();
           await expect(panel.locator("#selection-summary")).toContainText(/words · 2 images/);
@@ -1197,6 +1301,314 @@ test.describe("Clip to Joplin Web browser extension", () => {
         await cleanupDemoResources(appPage, createdNoteIds, [], []);
       }
     } finally {
+      await cleanup();
+    }
+  });
+
+  test("PDF mode detects and saves PDF tabs, rejects non-PDF and >25 MB files, and explains unsupported URLs", async ({
+    baseURL,
+  }) => {
+    const serverUrl = baseURL!;
+    const { context, extensionId, serviceWorker, cleanup } = await launchExtensionContext();
+    const localPdfDir = mkdtempSync(path.join(os.tmpdir(), "joplin-clipper-local-pdf-"));
+    const localPdfPath = path.join(localPdfDir, "local-report.pdf");
+    writeFileSync(localPdfPath, MINIMAL_PDF);
+
+    try {
+      const appPage = await configureSignedInExtension(context, extensionId, serverUrl);
+      const runTag = uniqueWord("pdf");
+      const createdNoteIds: string[] = [];
+      const createdResourceIds: string[] = [];
+      const createdTagNames = new Set<string>([`${runTag}-plain`, `${runTag}-cd`, `${runTag}-utf8`]);
+
+      try {
+        // 1. Plain .pdf URL (/doc.pdf): PDF mode visible & selected, other clip modes disabled, Bookmark enabled
+        {
+          const docPdfUrl = `${fixture.url}/doc.pdf`;
+          const pdfPage = await context.newPage();
+          await pdfPage.goto(docPdfUrl, { waitUntil: "load" });
+          const pdfTabId = await findTabIdByUrl(serviceWorker, docPdfUrl);
+
+          const panel = await openPanelForTab(context, extensionId, pdfTabId);
+          await expect(panel.locator('button[data-mode="pdf"]')).toBeVisible();
+          await expect(panel.locator('button[data-mode="pdf"]')).toBeEnabled();
+          await expect(panel.locator('button[data-mode="pdf"]')).toHaveAttribute("aria-pressed", "true");
+          await expect(panel.locator('button[data-mode="bookmark"]')).toBeEnabled();
+          await expect(panel.locator('button[data-mode="article"]')).toBeDisabled();
+          await expect(panel.locator('button[data-mode="selection"]')).toBeDisabled();
+          await expect(panel.locator('button[data-mode="fullpage"]')).toBeDisabled();
+          await expect(panel.locator('button[data-mode="screenshot"]')).toBeDisabled();
+          await expect(panel.locator("#clip-title")).toHaveValue("doc.pdf");
+
+          await panel.locator("#clip-notebook").selectOption(demoId("nb-work"));
+          await panel.locator("#clip-tag-input").fill(`${runTag}-plain`);
+          await panel.locator("#save-btn").click();
+
+          const noteId = await extractNoteIdFromOpenLink(panel);
+          createdNoteIds.push(noteId);
+          await expect(panel.locator("#success-message")).toContainText("Work");
+          await panel.close();
+          await pdfPage.close();
+
+          const note = await fetchNote(appPage, noteId);
+          expect(note.title).toBe("doc.pdf");
+          expect(note.parentId).toBe(demoId("nb-work"));
+          expect(note.markupLanguage).toBe(1);
+          expect(note.properties?.source_url).toBe(docPdfUrl);
+          expect(note.tags.map((t) => t.title)).toContain(`${runTag}-plain`);
+          expect(note.body).toContain(docPdfUrl);
+
+          const linkMatch = /\[doc\.pdf\]\(:\/([0-9a-f]{32})\)/.exec(note.body);
+          expect(linkMatch).not.toBeNull();
+          createdResourceIds.push(linkMatch![1]);
+
+          const res = await fetchResourceBytes(appPage, linkMatch![1]);
+          expect(res.status).toBe(200);
+          expect(res.contentType).toBe("application/pdf");
+          expect(Buffer.from(res.bytes).equals(MINIMAL_PDF)).toBe(true);
+        }
+
+        // 2. Non-.pdf URL serving application/pdf with Content-Disposition filename= (/download?id=1)
+        {
+          const downloadUrl = `${fixture.url}/download?id=1`;
+          const pdfPage = await context.newPage();
+          await pdfPage.goto(downloadUrl, { waitUntil: "load" });
+          const pdfTabId = await findTabIdByUrl(serviceWorker, downloadUrl);
+
+          const panel = await openPanelForTab(context, extensionId, pdfTabId);
+          await expect(panel.locator('button[data-mode="pdf"]')).toBeVisible();
+          await expect(panel.locator('button[data-mode="pdf"]')).toHaveAttribute("aria-pressed", "true");
+          await expect(panel.locator('button[data-mode="article"]')).toBeDisabled();
+          await expect(panel.locator('button[data-mode="selection"]')).toBeDisabled();
+          await expect(panel.locator('button[data-mode="fullpage"]')).toBeDisabled();
+          await expect(panel.locator('button[data-mode="screenshot"]')).toBeDisabled();
+          await expect(panel.locator('button[data-mode="bookmark"]')).toBeEnabled();
+          await expect(panel.locator("#clip-title")).toHaveValue("Quarterly Report.pdf");
+
+          const customTitle = `Quarterly Report ${runTag}`;
+          await panel.locator("#clip-title").fill(customTitle);
+          await panel.locator("#clip-tag-input").fill(`${runTag}-cd`);
+          await panel.locator("#save-btn").click();
+
+          const noteId = await extractNoteIdFromOpenLink(panel);
+          createdNoteIds.push(noteId);
+          await panel.close();
+          await pdfPage.close();
+
+          const note = await fetchNote(appPage, noteId);
+          expect(note.title).toBe(customTitle);
+          expect(note.markupLanguage).toBe(1);
+          expect(note.properties?.source_url).toBe(downloadUrl);
+          expect(note.tags.map((t) => t.title)).toContain(`${runTag}-cd`);
+          expect(note.body).toContain(downloadUrl);
+
+          const linkMatch = /\[Quarterly Report\.pdf\]\(:\/([0-9a-f]{32})\)/.exec(note.body);
+          expect(linkMatch).not.toBeNull();
+          createdResourceIds.push(linkMatch![1]);
+
+          const res = await fetchResourceBytes(appPage, linkMatch![1]);
+          expect(res.status).toBe(200);
+          expect(res.contentType).toBe("application/pdf");
+          expect(Buffer.from(res.bytes).equals(MINIMAL_PDF)).toBe(true);
+        }
+
+        // 2b. RFC 5987 Content-Disposition filename*= takes precedence over filename=
+        {
+          const utf8Url = `${fixture.url}/download-utf8`;
+          const pdfPage = await context.newPage();
+          await pdfPage.goto(utf8Url, { waitUntil: "load" });
+          const pdfTabId = await findTabIdByUrl(serviceWorker, utf8Url);
+
+          const panel = await openPanelForTab(context, extensionId, pdfTabId);
+          await expect(panel.locator('button[data-mode="pdf"]')).toHaveAttribute("aria-pressed", "true");
+          await panel.locator("#clip-tag-input").fill(`${runTag}-utf8`);
+          await panel.locator("#save-btn").click();
+
+          const noteId = await extractNoteIdFromOpenLink(panel);
+          createdNoteIds.push(noteId);
+          await panel.close();
+          await pdfPage.close();
+
+          const note = await fetchNote(appPage, noteId);
+          expect(note.properties?.source_url).toBe(utf8Url);
+          const linkMatch = /\[Budget 2026\.pdf\]\(:\/([0-9a-f]{32})\)/.exec(note.body);
+          expect(linkMatch).not.toBeNull();
+          createdResourceIds.push(linkMatch![1]);
+        }
+
+        // 3. HTML response at a .pdf URL fails with plain error and creates no note
+        {
+          const fakePdfUrl = `${fixture.url}/not-a-pdf.pdf`;
+          const fakePage = await context.newPage();
+          await fakePage.goto(fakePdfUrl, { waitUntil: "load" });
+          const fakeTabId = await findTabIdByUrl(serviceWorker, fakePdfUrl);
+
+          const noteIdsBefore = await fetchAllNoteIds(appPage);
+          const panel = await openPanelForTab(context, extensionId, fakeTabId);
+          await expect(panel.locator('button[data-mode="pdf"]')).toBeVisible();
+          await expect(panel.locator('button[data-mode="pdf"]')).toHaveAttribute("aria-pressed", "true");
+
+          await panel.locator("#save-btn").click();
+          await expect(panel.locator("#error-banner")).toBeVisible();
+          await expect(panel.locator("#error-banner")).toContainText("This page didn't return a PDF file");
+          await expect(panel.locator("#success-view")).toBeHidden();
+
+          const noteIdsAfter = await fetchAllNoteIds(appPage);
+          expect(noteIdsAfter).toEqual(noteIdsBefore);
+
+          await panel.close();
+          await fakePage.close();
+        }
+
+        // 4. Over 25 MB PDF (mocked Content-Length) is refused before uploading and creates no note
+        {
+          const oversizedUrl = `${fixture.url}/oversized.pdf`;
+          const oversizedPage = await context.newPage();
+          await oversizedPage.goto(oversizedUrl, { waitUntil: "load" });
+          const oversizedTabId = await findTabIdByUrl(serviceWorker, oversizedUrl);
+
+          const noteIdsBefore = await fetchAllNoteIds(appPage);
+          await serviceWorker.evaluate(() => {
+            const g = globalThis as unknown as {
+              fetch: (input: unknown, init?: unknown) => Promise<unknown>;
+              __origFetch?: (input: unknown, init?: unknown) => Promise<unknown>;
+              __uploadCallCount?: number;
+            };
+            g.__uploadCallCount = 0;
+            g.__origFetch = g.fetch;
+            g.fetch = (input: unknown, init?: unknown) => {
+              const u =
+                typeof input === "string"
+                  ? input
+                  : input instanceof URL
+                    ? input.toString()
+                    : typeof input === "object" && input !== null && "url" in input
+                      ? String((input as { url: unknown }).url)
+                      : "";
+              if (u.includes("/api/resources") || u.includes("/api/clip/html")) {
+                g.__uploadCallCount = (g.__uploadCallCount || 0) + 1;
+              }
+              return g.__origFetch!(input, init);
+            };
+          });
+
+          try {
+            const panel = await openPanelForTab(context, extensionId, oversizedTabId);
+            await expect(panel.locator('button[data-mode="pdf"]')).toBeVisible();
+            await expect(panel.locator('button[data-mode="pdf"]')).toHaveAttribute("aria-pressed", "true");
+
+            await panel.locator("#save-btn").click();
+            await expect(panel.locator("#error-banner")).toBeVisible();
+            await expect(panel.locator("#error-banner")).toContainText(
+              "This PDF is 26 MB; Joplin Web accepts up to 25 MB."
+            );
+            await expect(panel.locator("#success-view")).toBeHidden();
+
+            const uploadCalls = await serviceWorker.evaluate(() => {
+              const g = globalThis as unknown as { __uploadCallCount?: number };
+              return g.__uploadCallCount ?? -1;
+            });
+            expect(uploadCalls).toBe(0);
+
+            const noteIdsAfter = await fetchAllNoteIds(appPage);
+            expect(noteIdsAfter).toEqual(noteIdsBefore);
+
+            await panel.close();
+          } finally {
+            await serviceWorker.evaluate(() => {
+              const g = globalThis as unknown as {
+                fetch: typeof fetch;
+                __origFetch?: typeof fetch;
+                __uploadCallCount?: number;
+              };
+              if (g.__origFetch) {
+                g.fetch = g.__origFetch;
+                delete g.__origFetch;
+              }
+              delete g.__uploadCallCount;
+            });
+            await oversizedPage.close();
+          }
+        }
+
+        // 5. Local file:// PDF and blob: URL hide PDF mode, disable Save, and show clear messages
+        {
+          const fileUrl = `file://${localPdfPath}`;
+          const filePage = await context.newPage();
+          await filePage.goto(fileUrl, { waitUntil: "load" });
+          const fileTabId = await findTabIdByUrl(serviceWorker, fileUrl);
+
+          const panel = await openPanelForTab(context, extensionId, fileTabId);
+          await expect(panel.locator('button[data-mode="pdf"]')).toBeHidden();
+          await expect(panel.locator("#save-btn")).toBeDisabled();
+          await expect(panel.locator("#page-notice")).toBeVisible();
+          await expect(panel.locator("#page-notice")).toContainText(
+            "Local files can't be read by the extension: drag the PDF into Joplin Web instead"
+          );
+
+          await panel.close();
+          await filePage.close();
+        }
+
+        // 6. Switching to a normal HTML page after clipping PDFs hides PDF mode and keeps Article mode
+        {
+          const articleUrl = `${fixture.url}/article`;
+          const articlePage = await context.newPage();
+          await articlePage.goto(articleUrl, { waitUntil: "load" });
+          const articleTabId = await findTabIdByUrl(serviceWorker, articleUrl);
+
+          const panel = await openPanelForTab(context, extensionId, articleTabId);
+          await expect(panel.locator('button[data-mode="pdf"]')).toBeHidden();
+          await expect(panel.locator('button[data-mode="article"]')).toBeEnabled();
+          await expect(panel.locator('button[data-mode="article"]')).toHaveAttribute("aria-pressed", "true");
+
+          // Also verify a blob: PDF tab created from this origin hides PDF mode and disables Save
+          const blobUrl = await articlePage.evaluate((pdfB64) => {
+            const raw = atob(pdfB64);
+            const arr = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+            return URL.createObjectURL(new Blob([arr], { type: "application/pdf" }));
+          }, MINIMAL_PDF.toString("base64"));
+          const tabIdsBeforeBlob = await serviceWorker.evaluate(async () => {
+            const api = (
+              globalThis as unknown as {
+                chrome: { tabs: { query: (q: Record<string, unknown>) => Promise<Array<{ id?: number }>> } };
+              }
+            ).chrome;
+            return (await api.tabs.query({})).map((t) => t.id).filter((id): id is number => typeof id === "number");
+          });
+          const blobPage = await context.newPage();
+          await blobPage.goto(blobUrl, { waitUntil: "load" });
+          const blobTabId = await serviceWorker.evaluate(async (beforeIds) => {
+            const api = (
+              globalThis as unknown as {
+                chrome: { tabs: { query: (q: Record<string, unknown>) => Promise<Array<{ id?: number }>> } };
+              }
+            ).chrome;
+            const before = new Set(beforeIds);
+            const found = (await api.tabs.query({})).find(
+              (t) => typeof t.id === "number" && !before.has(t.id)
+            );
+            return found?.id ?? null;
+          }, tabIdsBeforeBlob);
+          expect(blobTabId).not.toBeNull();
+
+          const blobPanel = await openPanelForTab(context, extensionId, blobTabId!);
+          await expect(blobPanel.locator('button[data-mode="pdf"]')).toBeHidden();
+          await expect(blobPanel.locator("#save-btn")).toBeDisabled();
+          await expect(blobPanel.locator("#page-notice")).toBeVisible();
+          await expect(blobPanel.locator("#page-notice")).toContainText(/blob:/i);
+
+          await blobPanel.close();
+          await blobPage.close();
+          await panel.close();
+          await articlePage.close();
+        }
+      } finally {
+        await cleanupDemoResources(appPage, createdNoteIds, createdResourceIds, createdTagNames);
+      }
+    } finally {
+      rmSync(localPdfDir, { recursive: true, force: true });
       await cleanup();
     }
   });
