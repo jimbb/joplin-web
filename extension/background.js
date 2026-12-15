@@ -11,6 +11,8 @@ import {
 
 const MAX_IMAGES_PER_CLIP = 50;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_PDF_BYTES = 25 * 1024 * 1024; // 25 MB (matches server MAX_UPLOAD_BYTES)
+const PDF_FETCH_TIMEOUT_MS = 60_000;
 const UPLOAD_CONCURRENCY = 4;
 
 const MENU_CLIP_SELECTION = 'joplin-clip-selection';
@@ -379,6 +381,7 @@ export async function performClip({
   parentId,
   tags,
   serverUrl: explicitServerUrl,
+  pdfUrl,
   useOverlaySelection = false,
   onProgress,
 }) {
@@ -390,6 +393,21 @@ export async function performClip({
   const tab = await chrome.tabs.get(tabId);
   if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) {
     throw new Error('Only http:// and https:// pages can be clipped.');
+  }
+
+  if (mode === 'pdf') {
+    const targetPdfUrl = pdfUrl || tab.url;
+    const noteTitle = (title && title.trim()) || (tab.title && tab.title.trim()) || '';
+    const note = await savePdf({
+      pdfUrl: targetPdfUrl,
+      title: noteTitle,
+      parentId,
+      tags,
+      serverUrl,
+      onProgress,
+    });
+    await savePreferences({ lastNotebookId: parentId || note.parentId || '' });
+    return { note, uploadedImages: 0, skippedImages: 0 };
   }
 
   if (mode === 'screenshot') {
@@ -507,6 +525,268 @@ async function saveSingleImage({ imageUrl, pageUrl, pageTitle, parentId, serverU
     html,
     format: 'markdown',
     ...(parentId ? { parentId } : {}),
+  });
+  return res.note;
+}
+
+function formatPdfTooLargeError(bytes) {
+  const rounded = Math.ceil((bytes / (1024 * 1024)) * 10) / 10;
+  const label = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return `This PDF is ${label} MB; Joplin Web accepts up to 25 MB.`;
+}
+
+function formatByteSize(bytes) {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${bytes} B`;
+}
+
+function hasPdfMagicHeader(bytes) {
+  return (
+    bytes.byteLength >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  );
+}
+
+function parseContentDispositionFilename(header) {
+  if (!header || typeof header !== 'string') return '';
+
+  const starMatch = /(?:^|;)\s*filename\*\s*=\s*(?:"([^"]*)"|([^;\r\n]*))/i.exec(header);
+  if (starMatch) {
+    const rawVal = (starMatch[1] ?? starMatch[2] ?? '').trim();
+    const extMatch = /^([^']*)'[^']*'(.*)$/.exec(rawVal);
+    if (extMatch) {
+      const charset = (extMatch[1] || 'utf-8').trim().toLowerCase();
+      const encoded = extMatch[2].trim();
+      if (encoded) {
+        try {
+          if (!charset || charset === 'utf-8' || charset === 'utf8') {
+            return decodeURIComponent(encoded);
+          }
+          const decodedBytes = [];
+          for (let i = 0; i < encoded.length; i++) {
+            if (encoded[i] === '%' && /^[0-9a-f]{2}$/i.test(encoded.slice(i + 1, i + 3))) {
+              decodedBytes.push(parseInt(encoded.slice(i + 1, i + 3), 16));
+              i += 2;
+            } else {
+              decodedBytes.push(encoded.charCodeAt(i) & 0xff);
+            }
+          }
+          return new TextDecoder(charset).decode(new Uint8Array(decodedBytes));
+        } catch {
+          try {
+            return decodeURIComponent(encoded);
+          } catch {
+            // fall through to filename=
+          }
+        }
+      }
+    } else if (rawVal) {
+      try {
+        return decodeURIComponent(rawVal);
+      } catch {
+        return rawVal;
+      }
+    }
+  }
+
+  const plainMatch = /(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;\r\n]*))/i.exec(header);
+  if (plainMatch) {
+    if (plainMatch[1] !== undefined) {
+      return plainMatch[1].replace(/\\(.)/g, '$1').trim();
+    }
+    return (plainMatch[2] || '').trim();
+  }
+
+  return '';
+}
+
+function filenameFromUrlPath(url) {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments.length === 0) return '';
+    let last = segments[segments.length - 1];
+    try {
+      last = decodeURIComponent(last);
+    } catch {
+      // keep raw segment
+    }
+    return last;
+  } catch {
+    return '';
+  }
+}
+
+function sanitizePdfFilename(raw) {
+  let name = String(raw || '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/[\u0000-\u001f\u007f]+/g, '')
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .trim();
+
+  if (!name) return '';
+
+  if (/\.pdf$/i.test(name)) {
+    name = `${name.slice(0, -4).replace(/\.+$/, '').trim()}.pdf`;
+  } else {
+    name = `${name.replace(/\.+$/, '').trim()}.pdf`;
+  }
+
+  if (name === '.pdf') return '';
+  if (name.length > 180) {
+    name = `${name.slice(0, 176).trimEnd()}.pdf`;
+  }
+  return name;
+}
+
+function resolvePdfFilename({ contentDisposition, finalUrl, pdfUrl, title }) {
+  const candidates = [
+    parseContentDispositionFilename(contentDisposition),
+    filenameFromUrlPath(finalUrl),
+    filenameFromUrlPath(pdfUrl),
+    title,
+  ];
+  for (const candidate of candidates) {
+    const clean = sanitizePdfFilename(candidate);
+    if (clean) return clean;
+  }
+  return 'document.pdf';
+}
+
+async function readPdfResponseWithLimit(res, maxBytes) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      throw new Error(formatPdfTooLargeError(buf.byteLength));
+    }
+    return new Uint8Array(buf);
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(formatPdfTooLargeError(total));
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+export async function savePdf({
+  pdfUrl,
+  title,
+  parentId,
+  tags,
+  serverUrl: explicitServerUrl,
+  onProgress,
+}) {
+  const serverUrl = explicitServerUrl || (await getServerUrl());
+  if (!serverUrl) {
+    throw new Error('No Joplin Web server URL configured. Open extension options to set it.');
+  }
+  if (!pdfUrl || !/^https?:\/\//i.test(pdfUrl)) {
+    throw new Error('Only http:// and https:// PDFs can be saved.');
+  }
+
+  onProgress?.('Downloading PDF…');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PDF_FETCH_TIMEOUT_MS);
+  let bytes;
+  let contentDisposition = '';
+  let finalUrl = pdfUrl;
+  try {
+    let res;
+    try {
+      res = await fetch(pdfUrl, { credentials: 'include', signal: controller.signal });
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Timed out downloading the PDF.');
+      }
+      throw new Error('Could not download the PDF from this page.');
+    }
+
+    if (!res.ok) {
+      throw new Error(`Could not download PDF (HTTP ${res.status}).`);
+    }
+    if (res.url && /^https?:\/\//i.test(res.url)) {
+      finalUrl = res.url;
+    }
+    contentDisposition = res.headers.get('content-disposition') || '';
+
+    const lenHeader = res.headers.get('content-length');
+    if (lenHeader) {
+      const declaredBytes = Number(lenHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_PDF_BYTES) {
+        if (res.body && typeof res.body.cancel === 'function') {
+          res.body.cancel().catch(() => {});
+        }
+        throw new Error(formatPdfTooLargeError(declaredBytes));
+      }
+    }
+
+    bytes = await readPdfResponseWithLimit(res, MAX_PDF_BYTES);
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('Timed out downloading the PDF.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!hasPdfMagicHeader(bytes)) {
+    throw new Error("This page didn't return a PDF file.");
+  }
+
+  const fileName = resolvePdfFilename({ contentDisposition, finalUrl, pdfUrl, title });
+  const noteTitle = (title && title.trim()) || fileName;
+
+  onProgress?.(`Uploading ${formatByteSize(bytes.byteLength)}…`);
+  const resource = await uploadResource(serverUrl, {
+    name: fileName,
+    mime: 'application/pdf',
+    data: bytes,
+  });
+
+  onProgress?.('Saving note…');
+  const html = `<p><a href=":/${resource.id}">${escapeHtml(fileName)}</a></p><p><a href="${escapeHtml(pdfUrl)}">${escapeHtml(pdfUrl)}</a></p>`;
+  const res = await clipHtml(serverUrl, {
+    url: pdfUrl,
+    title: noteTitle,
+    html,
+    format: 'markdown',
+    ...(parentId ? { parentId } : {}),
+    ...(Array.isArray(tags) && tags.length > 0 ? { tags } : {}),
   });
   return res.note;
 }
@@ -695,6 +975,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       parentId: message.parentId,
       tags: message.tags,
       serverUrl: message.serverUrl,
+      pdfUrl: message.pdfUrl,
       useOverlaySelection: Boolean(message.useOverlaySelection),
       onProgress: (statusText) => {
         chrome.runtime.sendMessage({ type: 'CLIP_PROGRESS', text: statusText }).catch(() => {});
@@ -723,6 +1004,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 globalThis.__joplinClipper = {
   performClip,
   saveSingleImage,
+  savePdf,
   clipUrl,
   activateOverlayInTab,
   removeOverlayFromTab,

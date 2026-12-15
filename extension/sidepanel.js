@@ -62,6 +62,9 @@ const state = {
   tabUrl: '',
   canInject: false,
   isHttpUrl: false,
+  isPdf: false,
+  pdfUrl: '',
+  titleEdited: false,
   mode: 'article',
   preferredMode: 'article',
   hasSelection: false,
@@ -199,9 +202,9 @@ async function syncOverlayForMode(mode) {
   }
 }
 
-async function setMode(mode, { persistPreferred = true } = {}) {
+async function setMode(mode, { persistPreferred = mode !== 'pdf' } = {}) {
   setModeUi(mode);
-  if (persistPreferred) {
+  if (persistPreferred && mode !== 'pdf') {
     state.preferredMode = mode;
   }
   await syncOverlayForMode(mode);
@@ -318,16 +321,59 @@ function isScriptBlockedUrl(url) {
   return false;
 }
 
+function isPdfUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return /\.pdf$/i.test(parsed.pathname);
+  } catch {
+    return /\.pdf(?:$|[?#])/i.test(url);
+  }
+}
+
+function isPlaceholderUrlTitle(tabTitle, url) {
+  if (!tabTitle || !url) return false;
+  const stripped = url.replace(/^https?:\/\//i, '');
+  if (tabTitle === url || tabTitle === stripped) return true;
+  try {
+    if (tabTitle === decodeURI(stripped)) return true;
+  } catch {
+    // ignore malformed escapes
+  }
+  return false;
+}
+
+function fallbackPdfTitle(url) {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments.length > 0) {
+      try {
+        return decodeURIComponent(segments[segments.length - 1]);
+      } catch {
+        return segments[segments.length - 1];
+      }
+    }
+    return parsed.hostname;
+  } catch {
+    return '';
+  }
+}
+
 async function inspectTab(tab) {
   const url = (tab && tab.url) || '';
   const isHttpUrl = /^https?:\/\//i.test(url);
+  const urlIsPdf = isPdfUrl(url);
+  const rawTabTitle = ((tab && tab.title) || '').trim();
+  const tabTitle = isPlaceholderUrlTitle(rawTabTitle, url) ? '' : rawTabTitle;
   if (!tab || typeof tab.id !== 'number' || !isHttpUrl || isScriptBlockedUrl(url)) {
     return {
-      title: (tab && tab.title) || '',
+      title: tabTitle || (urlIsPdf ? fallbackPdfTitle(url) : rawTabTitle),
       url,
       hasSelection: false,
       canInject: false,
-      isPdf: /\.pdf(?:$|[?#])/i.test(url),
+      isPdf: urlIsPdf,
+      pdfUrl: urlIsPdf ? url : '',
       isHttpUrl,
     };
   }
@@ -342,9 +388,24 @@ async function inspectTab(tab) {
     });
     if (results && results[0] && results[0].result) {
       const info = results[0].result;
+      const isPdf = Boolean(info.isPdf) || urlIsPdf;
+      let resolvedTitle = info.title;
+      if (isPdf) {
+        let host = '';
+        try {
+          host = new URL(url).hostname;
+        } catch {
+          host = '';
+        }
+        const usefulInspectTitle = info.title && info.title !== host ? info.title : '';
+        resolvedTitle = tabTitle || usefulInspectTitle || fallbackPdfTitle(url) || rawTabTitle || host;
+      }
       return {
         ...info,
-        canInject: !info.isPdf,
+        title: resolvedTitle,
+        isPdf,
+        pdfUrl: isPdf ? info.pdfUrl || url : '',
+        canInject: !isPdf,
         isHttpUrl: true,
       };
     }
@@ -352,11 +413,12 @@ async function inspectTab(tab) {
     // Injection blocked (Chrome Web Store, PDF viewer, internal pages, etc.)
   }
   return {
-    title: tab.title || '',
+    title: tabTitle || (urlIsPdf ? fallbackPdfTitle(url) : rawTabTitle),
     url,
     hasSelection: false,
     canInject: false,
-    isPdf: /\.pdf(?:$|[?#])/i.test(url),
+    isPdf: urlIsPdf,
+    pdfUrl: urlIsPdf ? url : '',
     isHttpUrl,
   };
 }
@@ -407,7 +469,10 @@ async function loadTabContext(tab, { activateOverlay = true } = {}) {
 
   state.canInject = Boolean(info.canInject);
   state.isHttpUrl = Boolean(info.isHttpUrl);
+  state.isPdf = Boolean(info.isPdf);
+  state.pdfUrl = info.pdfUrl || state.tabUrl;
   state.hasSelection = Boolean(info.hasSelection);
+  state.titleEdited = false;
 
   el.titleInput.value = info.title || '';
 
@@ -416,22 +481,64 @@ async function loadTabContext(tab, { activateOverlay = true } = {}) {
     showError('No writable notebook found. Create a non-encrypted notebook in Joplin Web first.');
   }
 
+  const pdfBtn = el.modeButtons.find((b) => b.dataset.mode === 'pdf');
+  const showPdfMode = state.isHttpUrl && state.isPdf;
+  if (pdfBtn) {
+    pdfBtn.classList.toggle('hidden', !showPdfMode);
+  }
+
   if (!state.canInject) {
     renderSummary(null);
+    if (showPdfMode) {
+      for (const btn of el.modeButtons) {
+        const m = btn.dataset.mode;
+        btn.disabled = m !== 'pdf' && m !== 'bookmark';
+      }
+      setModeUi('pdf');
+      el.saveBtn.disabled = !hasNotebooks;
+      return;
+    }
+
     for (const btn of el.modeButtons) {
       const m = btn.dataset.mode;
       btn.disabled = !(state.isHttpUrl && m === 'bookmark');
     }
+
     if (state.isHttpUrl) {
-      const reason = info.isPdf
-        ? 'PDF pages cannot be inspected by the clipper overlay.'
-        : 'This page restricts browser extensions (such as the Chrome Web Store or PDF viewer).';
-      showPageNotice(`${reason} You can still save it as a Bookmark.`);
+      showPageNotice(
+        'This page restricts browser extensions (such as the Chrome Web Store). You can still save it as a Bookmark.'
+      );
       setModeUi('bookmark');
       el.saveBtn.disabled = !hasNotebooks;
+    } else if (/^file:\/\//i.test(state.tabUrl) && state.isPdf) {
+      showPageNotice(
+        "Local files can't be read by the extension: drag the PDF into Joplin Web instead."
+      );
+      setModeUi('');
+      el.saveBtn.disabled = true;
+    } else if (/^file:\/\//i.test(state.tabUrl)) {
+      showPageNotice(
+        "Local files can't be read by the extension. Open a standard http:// or https:// web page, or drag the file into Joplin Web."
+      );
+      setModeUi('');
+      el.saveBtn.disabled = true;
+    } else if (/^blob:/i.test(state.tabUrl)) {
+      showPageNotice(
+        "Temporary blob: URLs can't be read by the extension: download the file and drag it into Joplin Web instead."
+      );
+      setModeUi('');
+      el.saveBtn.disabled = true;
+    } else if (/^data:/i.test(state.tabUrl)) {
+      showPageNotice(
+        "Inline data: URLs can't be read by the extension: download the file and drag it into Joplin Web instead."
+      );
+      setModeUi('');
+      el.saveBtn.disabled = true;
     } else {
-      showPageNotice('This page cannot be clipped. Open a standard http:// or https:// web page.');
-      setModeUi('article');
+      showPageNotice(
+        'This page cannot be clipped (such as browser internal, blob:, or data: URLs). Open a standard http:// or https:// web page, or download the file and drag it into Joplin Web.'
+      );
+      setModeUi('');
       el.saveBtn.disabled = true;
     }
     return;
@@ -439,7 +546,11 @@ async function loadTabContext(tab, { activateOverlay = true } = {}) {
 
   for (const btn of el.modeButtons) {
     const m = btn.dataset.mode;
-    btn.disabled = m === 'selection' ? !state.hasSelection : false;
+    if (m === 'pdf') {
+      btn.disabled = true;
+    } else {
+      btn.disabled = m === 'selection' ? !state.hasSelection : false;
+    }
   }
 
   let initialMode = state.preferredMode || 'article';
@@ -536,7 +647,7 @@ async function handleSave() {
   state.busy = true;
   showError('');
   el.saveBtn.disabled = true;
-  el.progressText.textContent = 'Starting clip…';
+  el.progressText.textContent = state.mode === 'pdf' ? 'Downloading PDF…' : 'Starting clip…';
   el.progressText.classList.remove('hidden');
 
   try {
@@ -549,6 +660,7 @@ async function handleSave() {
       tags: state.selectedTags,
       serverUrl: state.serverUrl,
       useOverlaySelection: true,
+      ...(state.mode === 'pdf' && state.pdfUrl ? { pdfUrl: state.pdfUrl } : {}),
     });
 
     if (!response || !response.ok) {
@@ -640,12 +752,25 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   const navigated =
     changeInfo.status === 'complete' ||
     (typeof changeInfo.url === 'string' && changeInfo.url !== state.tabUrl);
-  if (!navigated) return;
-  if (state.currentView === 'success') {
-    showView('form');
+  if (navigated) {
+    if (state.currentView === 'success') {
+      showView('form');
+    }
+    if (state.currentView === 'form') {
+      await loadTabContext(tab, { activateOverlay: true });
+    }
+    return;
   }
-  if (state.currentView === 'form') {
-    await loadTabContext(tab, { activateOverlay: true });
+  if (
+    state.isPdf &&
+    state.currentView === 'form' &&
+    !state.titleEdited &&
+    typeof changeInfo.title === 'string'
+  ) {
+    const nextTitle = changeInfo.title.trim();
+    if (nextTitle && !isPlaceholderUrlTitle(nextTitle, state.tabUrl)) {
+      el.titleInput.value = nextTitle;
+    }
   }
 });
 
@@ -670,6 +795,10 @@ el.resetOverlayBtn.addEventListener('click', async () => {
   } catch {
     // ignore
   }
+});
+
+el.titleInput.addEventListener('input', () => {
+  state.titleEdited = true;
 });
 
 el.tagInput.addEventListener('input', () => {

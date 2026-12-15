@@ -772,14 +772,31 @@
       getMetaContent(['meta[property="og:title"]']) ||
       (document.title || '').trim() ||
       window.location.hostname;
-    const isPdf =
-      String(document.contentType || '').toLowerCase() === 'application/pdf' ||
-      Boolean(
-        document.body &&
-          document.body.children.length === 1 &&
-          document.body.children[0].tagName === 'EMBED' &&
-          String(document.body.children[0].getAttribute('type') || '').toLowerCase() === 'application/pdf'
-      );
+    const isPdfDoc = String(document.contentType || '').toLowerCase() === 'application/pdf';
+    const singleEmbed =
+      document.body &&
+      document.body.children.length === 1 &&
+      document.body.children[0].tagName === 'EMBED' &&
+      String(document.body.children[0].getAttribute('type') || '').toLowerCase() === 'application/pdf'
+        ? document.body.children[0]
+        : null;
+    const isPdf = isPdfDoc || Boolean(singleEmbed);
+    let pdfUrl = '';
+    if (isPdf) {
+      if (isPdfDoc) {
+        pdfUrl = window.location.href;
+      } else if (singleEmbed) {
+        const rawSrc =
+          singleEmbed.getAttribute('original-url') || singleEmbed.getAttribute('src') || '';
+        const resolved =
+          rawSrc && rawSrc.trim().toLowerCase() !== 'about:blank'
+            ? resolveAbsoluteUrl(rawSrc, document.baseURI || window.location.href)
+            : '';
+        pdfUrl = /^https?:\/\//i.test(resolved) ? resolved : window.location.href;
+      } else {
+        pdfUrl = window.location.href;
+      }
+    }
     return {
       url: window.location.href,
       title,
@@ -787,6 +804,7 @@
       selectionWords: selSummary.words,
       selectionImages: selSummary.images,
       isPdf,
+      ...(pdfUrl ? { pdfUrl } : {}),
     };
   };
 
