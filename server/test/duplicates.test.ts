@@ -29,6 +29,8 @@ function makeNote(
     tagCount?: number;
     createdTime?: number;
     updatedTime?: number;
+    userCreatedTime?: number;
+    userUpdatedTime?: number;
     html?: boolean;
     resources?: Array<{
       key: string;
@@ -67,8 +69,8 @@ function makeNote(
     parentId: makeId(`nb-${opts.notebookTitle ?? 'General'}`),
     createdTime,
     updatedTime,
-    userCreatedTime: createdTime,
-    userUpdatedTime: updatedTime,
+    userCreatedTime: opts.userCreatedTime ?? createdTime,
+    userUpdatedTime: opts.userUpdatedTime ?? updatedTime,
     deletedTime: 0,
     isTodo: false,
     todoDue: 0,
@@ -875,6 +877,32 @@ describe('content-based duplicate detection', () => {
     assert.equal(clusters.length, 1);
     assert.equal(clusters[0].tier, 'identical');
     assert.equal(clusters[0].suggestedKeeperId, a.note.id);
+  });
+
+  test('picks suggested keeper by oldest userCreatedTime even when sync createdTime is newer', () => {
+    const body = 'Shared meeting notes about quarterly budget allocation and hiring roadmap for Q4.';
+    const evernoteRestored = makeNote('keeper-evernote', {
+      title: 'Quarterly Budget',
+      body,
+      notebookTitle: 'Work',
+      createdTime: Date.parse('2026-12-16T00:00:00.000Z'),
+      updatedTime: Date.parse('2026-12-16T00:00:00.000Z'),
+      userCreatedTime: Date.parse('2020-02-01T00:00:00.000Z'),
+      userUpdatedTime: Date.parse('2020-02-02T00:00:00.000Z'),
+    });
+    const newerCopy = makeNote('keeper-newer', {
+      title: 'Quarterly Budget Copy',
+      body,
+      notebookTitle: 'Work',
+      createdTime: Date.parse('2025-01-01T00:00:00.000Z'),
+      updatedTime: Date.parse('2025-01-01T00:00:00.000Z'),
+      userCreatedTime: Date.parse('2025-01-01T00:00:00.000Z'),
+      userUpdatedTime: Date.parse('2025-01-01T00:00:00.000Z'),
+    });
+
+    const clusters = detectDuplicateClusters([evernoteRestored, newerCopy]);
+    assert.equal(clusters.length, 1);
+    assert.equal(clusters[0].suggestedKeeperId, evernoteRestored.note.id);
   });
 
   test('stays under 120 MB delta and 6 s on a realistic 12k-note corpus inside --max-old-space-size=1024', () => {

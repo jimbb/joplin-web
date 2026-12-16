@@ -435,7 +435,7 @@ export class AskAiService {
 
       let score = 0;
       if (tokens.length === 0) {
-        score = note.updatedTime / 1e13;
+        score = (note.userUpdatedTime || note.updatedTime) / 1e13;
       } else {
         if (titleLower.includes(qLower)) score += 20;
         if (plainLower.includes(qLower)) score += 10;
@@ -457,13 +457,18 @@ export class AskAiService {
       }
     }
 
-    scored.sort((a, b) => b.score - a.score || b.note.updatedTime - a.note.updatedTime);
+    scored.sort(
+      (a, b) =>
+        b.score - a.score ||
+        (b.note.userUpdatedTime || b.note.updatedTime) - (a.note.userUpdatedTime || a.note.updatedTime)
+    );
     const top = scored.slice(0, 8);
     const citations: AskNotesCitation[] = top.map((item) => ({
       id: item.note.id,
       title: item.note.title || 'Untitled Note',
       notebookTitle: item.notebookTitle,
       updatedTime: item.note.updatedTime,
+      userUpdatedTime: item.note.userUpdatedTime || item.note.updatedTime,
       excerpt: item.excerpt.slice(0, 200),
     }));
 

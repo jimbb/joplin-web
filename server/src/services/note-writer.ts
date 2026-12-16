@@ -118,6 +118,29 @@ function touch(props: Record<string, string>): void {
   props.user_updated_time = now;
 }
 
+function hasPositiveTimestamp(val?: string): boolean {
+  if (!val || val === '0') return false;
+  const num = Number(val);
+  if (!Number.isNaN(num)) return num > 0;
+  const parsed = Date.parse(val);
+  return !Number.isNaN(parsed) && parsed > 0;
+}
+
+/**
+ * Advances only sync `updated_time` so other Joplin clients pull the change, while preserving
+ * `user_updated_time` (like Joplin desktop's `Note.moveToFolder`), so bulk moves, retitles,
+ * trash/restore and AI-organize runs do not reorder the Updated-date list. If the note had no
+ * explicit `user_updated_time` yet (missing/0), pins it to the previous timestamp before bumping
+ * `updated_time` so the displayed date still does not jump to now.
+ */
+function touchSyncOnly(props: Record<string, string>, current: RawJoplinItem): void {
+  if (!hasPositiveTimestamp(props.user_updated_time) && current.userUpdatedTime > 0) {
+    props.user_updated_time = new Date(current.userUpdatedTime).toISOString();
+  }
+  const nextMs = Math.max(Date.now(), current.updatedTime + 1);
+  props.updated_time = new Date(nextMs).toISOString();
+}
+
 /**
  * Write operations against Joplin Server. Every write re-reads the item from the server first,
  * keeps its original properties, and updates the in-memory cache afterwards.
@@ -1104,7 +1127,7 @@ export class NoteWriterService {
 
         let updatedTime = current.updatedTime;
         if (dirty) {
-          touch(props);
+          touchSyncOnly(props, current);
           const written = await this.write(sessionId, {
             type_: JoplinItemType.Note,
             title: nextTitle,

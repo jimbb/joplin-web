@@ -83,6 +83,10 @@ export interface NoteListItem {
   parentId: string;
   createdTime: number;
   updatedTime: number;
+  /** User-facing creation date (`user_created_time`, falling back to `created_time`) */
+  userCreatedTime: number;
+  /** User-facing updated date (`user_updated_time`, falling back to `updated_time`) */
+  userUpdatedTime: number;
   deletedTime: number;
   preview: string;
   isTodo: boolean;
@@ -108,6 +112,7 @@ export interface NoteBacklink {
   title: string;
   parentId: string;
   updatedTime: number;
+  userUpdatedTime: number;
   snippet: string;
 }
 
@@ -131,6 +136,10 @@ export interface NoteDetail {
   tags: Array<{ id: string; title: string }>;
   createdTime: number;
   updatedTime: number;
+  /** User-facing creation date (`user_created_time`, falling back to `created_time`) */
+  userCreatedTime: number;
+  /** User-facing updated date (`user_updated_time`, falling back to `updated_time`) */
+  userUpdatedTime: number;
   deletedTime: number;
   isTodo: boolean;
   todoCompleted: boolean;
@@ -593,6 +602,7 @@ export interface InlineTaskItem {
   text: string;
   checked: boolean;
   updatedTime: number;
+  userUpdatedTime: number;
   /** Linked tag ids of the parent note (omitted when untagged) */
   tagIds?: string[];
 }
@@ -653,6 +663,7 @@ export interface AskNotesCitation {
   title: string;
   notebookTitle: string;
   updatedTime: number;
+  userUpdatedTime: number;
   excerpt: string;
 }
 

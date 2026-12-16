@@ -676,7 +676,8 @@ export function buildOrganizeSystemPrompt(
       continue;
     }
     const candidates = (notesByNotebook.get(nbId) ?? []).sort(
-      (a, b) => b.updatedTime - a.updatedTime || a.id.localeCompare(b.id)
+      (a, b) =>
+        (b.userUpdatedTime || b.updatedTime) - (a.userUpdatedTime || a.updatedTime) || a.id.localeCompare(b.id)
     );
     const examples: string[] = [];
     const seenTitles = new Set<string>();
@@ -2549,7 +2550,7 @@ export class OrganizerService {
         content: buildRetitleUserPrompt({
           currentTitle: note.title,
           notebookPath: buildNotebookPaths(entry).pathById.get(note.parentId) ?? '',
-          createdDate: formatIsoDate(note.createdTime || note.updatedTime),
+          createdDate: formatIsoDate(note.userCreatedTime || note.createdTime || note.userUpdatedTime || note.updatedTime),
           bodyText,
           attachmentFilenames,
           ocrText,
@@ -2580,7 +2581,7 @@ export class OrganizerService {
         const existingNotes: UniquenessExistingNote[] = [];
         for (const other of collidingOthers.slice(0, MAX_UNIQUENESS_CONTEXT_NOTES)) {
           existingNotes.push({
-            createdDate: formatIsoDate(other.createdTime || other.updatedTime),
+            createdDate: formatIsoDate(other.userCreatedTime || other.createdTime || other.userUpdatedTime || other.updatedTime),
             title: other.title,
             excerpt: await this.buildNoteExcerpt(entry, other, sessionId),
           });
@@ -2596,7 +2597,7 @@ export class OrganizerService {
               targetNotes: [
                 {
                   noteId: note.id,
-                  createdDate: formatIsoDate(note.createdTime || note.updatedTime),
+                  createdDate: formatIsoDate(note.userCreatedTime || note.createdTime || note.userUpdatedTime || note.updatedTime),
                   currentTitle: note.title,
                   currentSuggestion: suggestedTitle,
                   excerpt: targetExcerpt,
@@ -2913,7 +2914,7 @@ export class OrganizerService {
                 ? buildRetitleUserPrompt({
                     currentTitle: note.title,
                     notebookPath: item.currentNotebookPath,
-                    createdDate: formatIsoDate(note.createdTime || note.updatedTime),
+                    createdDate: formatIsoDate(note.userCreatedTime || note.createdTime || note.userUpdatedTime || note.updatedTime),
                     bodyText,
                     attachmentFilenames,
                     ocrText,
@@ -2922,7 +2923,7 @@ export class OrganizerService {
                     currentTitle: note.title,
                     currentNotebookId: note.parentId || '',
                     currentNotebookPath: item.currentNotebookPath,
-                    createdDate: formatIsoDate(note.createdTime || note.updatedTime),
+                    createdDate: formatIsoDate(note.userCreatedTime || note.createdTime || note.userUpdatedTime || note.updatedTime),
                     bodyText,
                     attachmentFilenames,
                     ocrText,
@@ -3098,7 +3099,7 @@ export class OrganizerService {
       if (entry && collidingExternal.length > 0) {
         for (const ext of collidingExternal.slice(0, MAX_UNIQUENESS_CONTEXT_NOTES)) {
           existingNotes.push({
-            createdDate: formatIsoDate(ext.createdTime || ext.updatedTime),
+            createdDate: formatIsoDate(ext.userCreatedTime || ext.createdTime || ext.userUpdatedTime || ext.updatedTime),
             title: ext.title,
             excerpt: await this.buildNoteExcerpt(entry, ext, liveSessionId),
           });
@@ -3121,7 +3122,9 @@ export class OrganizerService {
             entry && liveNote ? await this.buildNoteExcerpt(entry, liveNote, liveSessionId) : '';
           targetNotes.push({
             noteId: item.noteId,
-            createdDate: formatIsoDate(liveNote?.createdTime || liveNote?.updatedTime || item.updatedTime),
+            createdDate: formatIsoDate(
+              liveNote?.userCreatedTime || liveNote?.createdTime || liveNote?.userUpdatedTime || liveNote?.updatedTime || item.updatedTime
+            ),
             currentTitle: liveNote?.title ?? item.currentTitle,
             notebookPath: item.currentNotebookPath,
             currentSuggestion: item.suggestion!.title,

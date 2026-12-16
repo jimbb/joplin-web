@@ -49,9 +49,9 @@ export interface ParsedSearchQuery {
   sourceUrls: string[];
   /** `source_url` patterns that must not match */
   excludedSourceUrls: string[];
-  /** `createdTime` constraints */
+  /** `userCreatedTime` (fallback `createdTime`) constraints */
   createdFilters: DateFilterClause[];
-  /** `updatedTime` constraints */
+  /** `userUpdatedTime` (fallback `updatedTime`) constraints */
   updatedFilters: DateFilterClause[];
 }
 

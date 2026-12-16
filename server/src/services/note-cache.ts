@@ -137,6 +137,14 @@ const notebookTitle = (item: RawJoplinItem): string =>
 /** Display title of a tag, see `notebookTitle` */
 const tagTitle = (item: RawJoplinItem): string => (isEncrypted(item) ? 'Encrypted tag' : item.title || 'Untitled Tag');
 
+/** User-facing created timestamp of a Joplin item (falls back to sync `created_time` when missing/0) */
+const userCreatedTimeOf = (item: Pick<RawJoplinItem, 'userCreatedTime' | 'createdTime'>): number =>
+  item.userCreatedTime || item.createdTime;
+
+/** User-facing updated timestamp of a Joplin item (falls back to sync `updated_time` when missing/0) */
+const userUpdatedTimeOf = (item: Pick<RawJoplinItem, 'userUpdatedTime' | 'updatedTime'>): number =>
+  item.userUpdatedTime || item.updatedTime;
+
 /** Image types every browser shows in an `<img>`: no SVG (sent as an attachment) or TIFF/HEIC */
 const THUMBNAIL_IMAGE_MIME = /^image\/(jpeg|png|gif|webp|avif|bmp)$/;
 
@@ -1077,7 +1085,7 @@ export class NoteCacheService {
    *
    * @param sessionId Active session ID
    * @param filters Optional filter criteria (notebookId, tagId, isTrash, isConflict)
-   * @returns List of matching NoteListItems, sorted by updatedTime descending
+   * @returns List of matching NoteListItems, sorted by userUpdatedTime descending
    */
   public async getNotes(
     sessionId: string,
@@ -1123,31 +1131,13 @@ export class NoteCacheService {
       matchingNotes = matchingNotes.filter((n) => taggedNoteIds.has(n.id));
     }
 
-    // Sort by updatedTime descending
-    matchingNotes.sort((a, b) => b.updatedTime - a.updatedTime);
+    // Sort by userUpdatedTime descending (falling back to sync updatedTime when missing/0)
+    matchingNotes.sort((a, b) => userUpdatedTimeOf(b) - userUpdatedTimeOf(a));
 
     const tagIdsByNote = this.tagIdsByNoteOf(entry);
 
     // Map to NoteListItem
-    return matchingNotes.map((n) => {
-      const tagIds = tagIdsByNote.get(n.id);
-      return {
-        id: n.id,
-        title: n.title,
-        parentId: n.parentId || '',
-        createdTime: n.createdTime,
-        updatedTime: n.updatedTime,
-        deletedTime: n.deletedTime || 0,
-        preview: noteListPreview(n),
-        isTodo: n.isTodo,
-        todoCompleted: Boolean(n.todoCompleted),
-        todoDue: n.todoDue,
-        isConflict: isConflictNote(n),
-        encrypted: isEncrypted(n),
-        thumbnail: noteThumbnail(n, entry.resources),
-        ...(tagIds && tagIds.length > 0 ? { tagIds } : {}),
-      };
-    });
+    return matchingNotes.map((n) => this.toNoteListItem(entry, n, tagIdsByNote));
   }
 
   /**
@@ -1202,6 +1192,8 @@ export class NoteCacheService {
       tags,
       createdTime: note.createdTime,
       updatedTime: note.updatedTime,
+      userCreatedTime: userCreatedTimeOf(note),
+      userUpdatedTime: userUpdatedTimeOf(note),
       deletedTime: effectiveDeletedTime,
       notebookId: note.parentId || '',
       notebookTitle: notebook?.title || '',
@@ -1270,7 +1262,7 @@ export class NoteCacheService {
    * @param query Search query string
    * Ranking: each term weighs by the best place it matched (title, body, attachment OCR) and less
    * when it is only part of a longer word; equal notes are ordered by BM25 term frequency, then
-   * by `updatedTime`.
+   * by `userUpdatedTime`.
    *
    * @returns Matching SearchResults, best match first
    */
@@ -1332,8 +1324,8 @@ export class NoteCacheService {
       if (parsed.type === 'note' && isTodo) continue;
       if (parsed.completed !== undefined && (!isTodo || Boolean(note.todoCompleted) !== parsed.completed)) continue;
 
-      if (!matchesDateFilters(note.createdTime, parsed.createdFilters)) continue;
-      if (!matchesDateFilters(note.updatedTime, parsed.updatedFilters)) continue;
+      if (!matchesDateFilters(userCreatedTimeOf(note), parsed.createdFilters)) continue;
+      if (!matchesDateFilters(userUpdatedTimeOf(note), parsed.updatedFilters)) continue;
 
       if (parsed.sourceUrls.length > 0 || parsed.excludedSourceUrls.length > 0) {
         const sourceUrlLower = (note.properties.source_url || '').toLowerCase();
@@ -1523,6 +1515,8 @@ export class NoteCacheService {
         parentId,
         createdTime: note.createdTime,
         updatedTime: note.updatedTime,
+        userCreatedTime: userCreatedTimeOf(note),
+        userUpdatedTime: userUpdatedTimeOf(note),
         deletedTime: note.deletedTime || 0,
         preview: noteListPreview(note),
         isTodo: note.isTodo,
@@ -1539,7 +1533,9 @@ export class NoteCacheService {
 
     results.sort(
       (a, b) =>
-        b.relevanceScore - a.relevanceScore || b.matchStrength - a.matchStrength || b.updatedTime - a.updatedTime
+        b.relevanceScore - a.relevanceScore ||
+        b.matchStrength - a.matchStrength ||
+        b.userUpdatedTime - a.userUpdatedTime
     );
 
     return results.map(({ relevanceScore, matchStrength, ...item }) => item);
@@ -1717,6 +1713,8 @@ export class NoteCacheService {
       parentId: n.parentId || '',
       createdTime: n.createdTime,
       updatedTime: n.updatedTime,
+      userCreatedTime: userCreatedTimeOf(n),
+      userUpdatedTime: userUpdatedTimeOf(n),
       deletedTime: n.deletedTime || 0,
       preview: noteListPreview(n),
       isTodo: n.isTodo,
@@ -1770,11 +1768,12 @@ export class NoteCacheService {
         title: other.title || 'Untitled Note',
         parentId: other.parentId || '',
         updatedTime: other.updatedTime,
+        userUpdatedTime: userUpdatedTimeOf(other),
         snippet,
       });
     }
 
-    links.sort((a, b) => b.updatedTime - a.updatedTime);
+    links.sort((a, b) => b.userUpdatedTime - a.userUpdatedTime);
     return links;
   }
 
@@ -1853,7 +1852,9 @@ export class NoteCacheService {
     for (const note of entry.notes.values()) {
       if (this.isListedNote(note, deletedNotebookIds)) activeNotes.push(note);
     }
-    activeNotes.sort((a, b) => b.createdTime - a.createdTime || b.updatedTime - a.updatedTime);
+    activeNotes.sort(
+      (a, b) => userCreatedTimeOf(b) - userCreatedTimeOf(a) || userUpdatedTimeOf(b) - userUpdatedTimeOf(a)
+    );
 
     const recentCreated = activeNotes
       .slice(0, capped)
@@ -2072,6 +2073,7 @@ export class NoteCacheService {
             text: t.text,
             checked: t.checked,
             updatedTime: note.updatedTime,
+            userUpdatedTime: userUpdatedTimeOf(note),
             ...(noteTagIds && noteTagIds.length > 0 ? { tagIds: noteTagIds } : {}),
           });
         }
@@ -2082,11 +2084,11 @@ export class NoteCacheService {
       if (Boolean(a.todoCompleted) !== Boolean(b.todoCompleted)) return a.todoCompleted ? 1 : -1;
       if (!a.todoCompleted && a.todoDue && b.todoDue) return a.todoDue - b.todoDue;
       if (!a.todoCompleted && Boolean(a.todoDue) !== Boolean(b.todoDue)) return a.todoDue ? -1 : 1;
-      return b.updatedTime - a.updatedTime;
+      return b.userUpdatedTime - a.userUpdatedTime;
     });
     inlineTasks.sort((a, b) => {
       if (a.checked !== b.checked) return a.checked ? 1 : -1;
-      return b.updatedTime - a.updatedTime || a.line - b.line;
+      return b.userUpdatedTime - a.userUpdatedTime || a.line - b.line;
     });
 
     return { todoNotes, inlineTasks };
@@ -2200,14 +2202,14 @@ export class NoteCacheService {
     // 1. Empty notes (no body text & unencrypted)
     const emptyNotes = activeNotes
       .filter((n) => !isEncrypted(n) && trimmedLengthOf(n.body) === 0)
-      .sort((a, b) => b.updatedTime - a.updatedTime)
+      .sort((a, b) => userUpdatedTimeOf(b) - userUpdatedTimeOf(a))
       .slice(0, 200)
       .map((n) => hygieneItem(n));
 
     // 2. Untagged notes
     const untaggedNotes = activeNotes
       .filter((n) => !tagIdsByNote.has(n.id))
-      .sort((a, b) => b.updatedTime - a.updatedTime)
+      .sort((a, b) => userUpdatedTimeOf(b) - userUpdatedTimeOf(a))
       .slice(0, 300)
       .map((n) => hygieneItem(n));
 

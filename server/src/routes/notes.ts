@@ -12,7 +12,7 @@ router.use(requireAuth);
 
 /**
  * GET /api/notes
- * Returns a list of notes with preview snippets, sorted by updatedTime descending.
+ * Returns a list of notes with preview snippets, sorted by userUpdatedTime descending.
  * Query parameters:
  * - notebook_id | notebookId: filter notes in a specific notebook
  * - tag_id | tagId: filter notes linked to a specific tag

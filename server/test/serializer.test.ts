@@ -318,6 +318,41 @@ describe('timestamps', () => {
     assert.equal(none.userUpdatedTime, 0);
   });
 
+  test('distinct sync and user timestamps round-trip, and zero user_* falls back to sync time', () => {
+    const syncCreated = Date.parse('2026-12-15T10:00:00.000Z');
+    const syncUpdated = Date.parse('2026-12-16T10:00:00.000Z');
+    const userCreated = Date.parse('2020-03-04T05:06:07.000Z');
+    const userUpdated = Date.parse('2021-07-08T09:10:11.000Z');
+
+    const serialized = serialize({
+      type_: JoplinItemType.Note,
+      id: NOTE_ID,
+      title: 'Evernote import',
+      body: 'Body',
+      createdTime: syncCreated,
+      updatedTime: syncUpdated,
+      userCreatedTime: userCreated,
+      userUpdatedTime: userUpdated,
+    });
+    const parsed = deserialize(serialized);
+    assert.equal(parsed.createdTime, syncCreated);
+    assert.equal(parsed.updatedTime, syncUpdated);
+    assert.equal(parsed.userCreatedTime, userCreated);
+    assert.equal(parsed.userUpdatedTime, userUpdated);
+
+    const zeroUser = deserialize(
+      `T\n\ncreated_time: 2024-05-01T00:00:00.000Z\nupdated_time: 2024-05-02T00:00:00.000Z\nuser_created_time: 0\nuser_updated_time: 0\ntype_: 1`
+    );
+    assert.equal(zeroUser.userCreatedTime, Date.parse('2024-05-01T00:00:00.000Z'));
+    assert.equal(zeroUser.userUpdatedTime, Date.parse('2024-05-02T00:00:00.000Z'));
+
+    const epochZeroUser = deserialize(
+      `T\n\ncreated_time: 2024-05-01T00:00:00.000Z\nupdated_time: 2024-05-02T00:00:00.000Z\nuser_created_time: 1970-01-01T00:00:00.000Z\nuser_updated_time: 1970-01-01T00:00:00.000Z\ntype_: 1`
+    );
+    assert.equal(epochZeroUser.userCreatedTime, Date.parse('2024-05-01T00:00:00.000Z'));
+    assert.equal(epochZeroUser.userUpdatedTime, Date.parse('2024-05-02T00:00:00.000Z'));
+  });
+
   test('serialize writes timestamps as ISO strings', () => {
     const serialized = serialize({ type_: JoplinItemType.Note, id: NOTE_ID, title: 'T', createdTime: 1792256400000, updatedTime: '2026-10-17T16:05:00.000Z' });
     assert.match(serialized, /^created_time: 2026-10-17T\d\d:00:00\.000Z$/m);

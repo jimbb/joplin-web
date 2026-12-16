@@ -109,10 +109,15 @@ export function deserialize(rawContent: string, defaultId?: string): RawJoplinIt
     return isNaN(parsed) ? 0 : parsed;
   };
 
-  const createdTime = parseTimestamp(properties.created_time || properties.user_created_time);
-  const updatedTime = parseTimestamp(properties.updated_time || properties.user_updated_time);
-  const userCreatedTime = parseTimestamp(properties.user_created_time || properties.created_time);
-  const userUpdatedTime = parseTimestamp(properties.user_updated_time || properties.updated_time);
+  const rawCreatedTime = parseTimestamp(properties.created_time);
+  const rawUpdatedTime = parseTimestamp(properties.updated_time);
+  const rawUserCreatedTime = parseTimestamp(properties.user_created_time);
+  const rawUserUpdatedTime = parseTimestamp(properties.user_updated_time);
+
+  const createdTime = rawCreatedTime || rawUserCreatedTime;
+  const updatedTime = rawUpdatedTime || rawUserUpdatedTime;
+  const userCreatedTime = rawUserCreatedTime || rawCreatedTime;
+  const userUpdatedTime = rawUserUpdatedTime || rawUpdatedTime;
 
   const parentId = properties.parent_id || '';
   const deletedTime = parseTimestamp(properties.deleted_time);

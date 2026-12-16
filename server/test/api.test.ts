@@ -340,6 +340,214 @@ describe('reading', () => {
     }
   });
 
+  test('orders note lists, recent created, search, and tasks by user_*_time and exposes user timestamps', async () => {
+    const nbRes = await api('/api/notebooks', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'User Times Ordering Test' }),
+    });
+    assert.equal(nbRes.status, 201);
+    const nbId = nbRes.data.id as string;
+
+    const noteA = demoId('ut-restored-evernote');
+    const noteB = demoId('ut-recent-edit');
+    const noteC = demoId('ut-zero-user-fallback');
+    const todoOlderSync = demoId('ut-todo-newer-user');
+    const todoNewerSync = demoId('ut-todo-older-user');
+
+    const putRawNote = (
+      id: string,
+      title: string,
+      body: string,
+      props: Record<string, string>,
+      serverUpdatedMs: number
+    ) => {
+      mock.items.set(`${id}.md`, {
+        content: Buffer.from(
+          serialize({
+            type_: JoplinItemType.Note,
+            title,
+            body,
+            properties: {
+              id,
+              parent_id: nbId,
+              deleted_time: '0',
+              is_todo: '0',
+              todo_due: '0',
+              todo_completed: '0',
+              markup_language: '1',
+              encryption_applied: '0',
+              ...props,
+            },
+          }),
+          'utf8'
+        ),
+        contentType: 'text/plain; charset=utf-8',
+        updatedTime: serverUpdatedMs,
+      });
+    };
+
+    const now = Date.now();
+    // Note A: newest sync time (today), oldest user times (Evernote restore: created 2019, updated 2021)
+    const aSync = now;
+    const aUserCreated = Date.parse('2019-03-10T08:00:00.000Z');
+    const aUserUpdated = Date.parse('2021-06-15T12:00:00.000Z');
+    putRawNote(
+      noteA,
+      'Restored Evernote Note',
+      `usertimesprobe linked to [B](:/${noteB})`,
+      {
+        created_time: new Date(aSync - 1000).toISOString(),
+        updated_time: new Date(aSync).toISOString(),
+        user_created_time: new Date(aUserCreated).toISOString(),
+        user_updated_time: new Date(aUserUpdated).toISOString(),
+      },
+      aSync
+    );
+
+    // Note B: older sync time than A, newest user times (2026-06)
+    const bSync = now - 86_400_000;
+    const bUserCreated = Date.parse('2026-06-01T08:00:00.000Z');
+    const bUserUpdated = Date.parse('2026-06-20T12:00:00.000Z');
+    putRawNote(
+      noteB,
+      'Recent User Edit',
+      'usertimesprobe\n- [ ] Check inline task user time',
+      {
+        created_time: new Date(bSync - 1000).toISOString(),
+        updated_time: new Date(bSync).toISOString(),
+        user_created_time: new Date(bUserCreated).toISOString(),
+        user_updated_time: new Date(bUserUpdated).toISOString(),
+      },
+      bSync
+    );
+
+    // Note C: user_*_time is '0', must fall back to sync created_time / updated_time (2024-08)
+    const cSyncCreated = Date.parse('2024-08-01T08:00:00.000Z');
+    const cSyncUpdated = Date.parse('2024-08-02T12:00:00.000Z');
+    putRawNote(
+      noteC,
+      'Zero User Time Fallback',
+      'usertimesprobe',
+      {
+        created_time: new Date(cSyncCreated).toISOString(),
+        updated_time: new Date(cSyncUpdated).toISOString(),
+        user_created_time: '0',
+        user_updated_time: '0',
+      },
+      cSyncUpdated
+    );
+
+    // Two to-dos with opposite sync vs user updated_time order
+    const t1Sync = now - 10_000;
+    const t1User = Date.parse('2026-05-10T10:00:00.000Z');
+    putRawNote(
+      todoOlderSync,
+      'Todo Newer User',
+      '',
+      {
+        is_todo: '1',
+        created_time: new Date(t1Sync).toISOString(),
+        updated_time: new Date(t1Sync).toISOString(),
+        user_created_time: new Date(t1User).toISOString(),
+        user_updated_time: new Date(t1User).toISOString(),
+      },
+      t1Sync
+    );
+    const t2Sync = now;
+    const t2User = Date.parse('2022-01-01T10:00:00.000Z');
+    putRawNote(
+      todoNewerSync,
+      'Todo Older User',
+      '',
+      {
+        is_todo: '1',
+        created_time: new Date(t2Sync).toISOString(),
+        updated_time: new Date(t2Sync).toISOString(),
+        user_created_time: new Date(t2User).toISOString(),
+        user_updated_time: new Date(t2User).toISOString(),
+      },
+      t2Sync
+    );
+
+    try {
+      await api('/api/notebooks/refresh', { method: 'POST' });
+
+      // 1. Note list orders by userUpdatedTime descending (B > C > A), NOT sync updatedTime (A > B > C)
+      const listRes = await api(`/api/notes?notebook_id=${nbId}`);
+      assert.equal(listRes.status, 200);
+      assert.deepEqual(
+        listRes.data.map((n: any) => n.id),
+        [noteB, noteC, noteA]
+      );
+      const itemA = listRes.data.find((n: any) => n.id === noteA);
+      assert.equal(itemA.createdTime, aSync - 1000);
+      assert.equal(itemA.updatedTime, aSync);
+      assert.equal(itemA.userCreatedTime, aUserCreated);
+      assert.equal(itemA.userUpdatedTime, aUserUpdated);
+
+      const itemC = listRes.data.find((n: any) => n.id === noteC);
+      assert.equal(itemC.userCreatedTime, cSyncCreated);
+      assert.equal(itemC.userUpdatedTime, cSyncUpdated);
+
+      // 2. Note detail exposes both sync and user times, plus backlink userUpdatedTime
+      const detailB = await api(`/api/notes/${noteB}`);
+      assert.equal(detailB.status, 200);
+      assert.equal(detailB.data.updatedTime, bSync);
+      assert.equal(detailB.data.userUpdatedTime, bUserUpdated);
+      assert.equal(detailB.data.userCreatedTime, bUserCreated);
+      const blA = detailB.data.backlinks.find((b: any) => b.id === noteA);
+      assert.ok(blA, 'backlink from Note A present');
+      assert.equal(blA.updatedTime, aSync);
+      assert.equal(blA.userUpdatedTime, aUserUpdated);
+
+      // 3. Recent created orders by userCreatedTime descending (B 2026 > C 2024 > A 2019)
+      const recentRes = await api('/api/notes/recent?limit=100');
+      assert.equal(recentRes.status, 200);
+      const recentSubset = recentRes.data.recentCreated
+        .filter((n: any) => [noteA, noteB, noteC].includes(n.id))
+        .map((n: any) => n.id);
+      assert.deepEqual(recentSubset, [noteB, noteC, noteA]);
+      const recentA = recentRes.data.recentCreated.find((n: any) => n.id === noteA);
+      assert.equal(recentA.userCreatedTime, aUserCreated);
+      assert.equal(recentA.userUpdatedTime, aUserUpdated);
+
+      // 4. Search tie-breaks by userUpdatedTime and date filters match user_*_time
+      const searchRes = await api('/api/search?q=usertimesprobe');
+      assert.equal(searchRes.status, 200);
+      const searchA = searchRes.data.find((n: any) => n.id === noteA);
+      assert.equal(searchA.userCreatedTime, aUserCreated);
+      assert.equal(searchA.userUpdatedTime, aUserUpdated);
+
+      const byUserUpdated = await api('/api/search?q=usertimesprobe%20updated:2021');
+      assert.deepEqual(
+        byUserUpdated.data.map((n: any) => n.id),
+        [noteA]
+      );
+      const byUserCreated = await api('/api/search?q=usertimesprobe%20created:2019');
+      assert.deepEqual(
+        byUserCreated.data.map((n: any) => n.id),
+        [noteA]
+      );
+
+      // 5. Tasks orders by userUpdatedTime while keeping sync updatedTime for inline toggle conflict checks
+      const tasksRes = await api('/api/tasks');
+      assert.equal(tasksRes.status, 200);
+      const ourTodos = tasksRes.data.todoNotes
+        .filter((t: any) => t.id === todoOlderSync || t.id === todoNewerSync)
+        .map((t: any) => t.id);
+      assert.deepEqual(ourTodos, [todoOlderSync, todoNewerSync]);
+      const inlineB = tasksRes.data.inlineTasks.find((t: any) => t.noteId === noteB);
+      assert.ok(inlineB);
+      assert.equal(inlineB.updatedTime, bSync);
+      assert.equal(inlineB.userUpdatedTime, bUserUpdated);
+    } finally {
+      for (const id of [noteA, noteB, noteC, todoOlderSync, todoNewerSync, nbId]) {
+        mock.items.delete(`${id}.md`);
+      }
+      await api('/api/notebooks/refresh', { method: 'POST' });
+    }
+  });
+
   test('serves resource binaries with their MIME type', async () => {
     const res = await api(`/api/resources/${demoId('res-tram')}`);
     assert.equal(res.status, 200);
@@ -831,6 +1039,160 @@ describe('batch updates', () => {
     );
     assert.equal((await api(`/api/notes/${n1.id}`)).data.deletedTime, 0);
     assert.equal((await api(`/api/notes/${n2.id}`)).data.deletedTime, 0);
+  });
+
+  test('preserves user_updated_time on bulk move/retitle/trash/restore while advancing updated_time and keeping conflict checks', async () => {
+    const n1 = await createTestNote('Evernote Original', demoId('nb-projects'));
+    const n2 = await createTestNote('Legacy Zero User Time', demoId('nb-projects'));
+
+    const historicalUserCreated = Date.parse('2020-01-10T08:00:00.000Z');
+    const historicalUserUpdated = Date.parse('2021-06-15T12:00:00.000Z');
+    const initialSyncUpdated1 = Date.parse('2026-10-01T00:00:00.000Z');
+    const historicalSyncUpdated2 = Date.parse('2022-03-01T09:30:00.000Z');
+
+    // Rewrite both notes in the mock server with historical dates
+    const raw1 = deserialize(mock.items.get(`${n1.id}.md`)!.content.toString('utf8'), `${n1.id}.md`);
+    mock.items.set(`${n1.id}.md`, {
+      content: Buffer.from(
+        serialize({
+          type_: JoplinItemType.Note,
+          title: raw1.title,
+          body: raw1.body,
+          properties: {
+            ...raw1.properties,
+            created_time: new Date(initialSyncUpdated1 - 1000).toISOString(),
+            updated_time: new Date(initialSyncUpdated1).toISOString(),
+            user_created_time: new Date(historicalUserCreated).toISOString(),
+            user_updated_time: new Date(historicalUserUpdated).toISOString(),
+          },
+        }),
+        'utf8'
+      ),
+      contentType: 'text/plain; charset=utf-8',
+      updatedTime: initialSyncUpdated1,
+    });
+
+    const raw2 = deserialize(mock.items.get(`${n2.id}.md`)!.content.toString('utf8'), `${n2.id}.md`);
+    mock.items.set(`${n2.id}.md`, {
+      content: Buffer.from(
+        serialize({
+          type_: JoplinItemType.Note,
+          title: raw2.title,
+          body: raw2.body,
+          properties: {
+            ...raw2.properties,
+            created_time: new Date(historicalSyncUpdated2).toISOString(),
+            updated_time: new Date(historicalSyncUpdated2).toISOString(),
+            user_created_time: '0',
+            user_updated_time: '0',
+          },
+        }),
+        'utf8'
+      ),
+      contentType: 'text/plain; charset=utf-8',
+      updatedTime: historicalSyncUpdated2,
+    });
+
+    await api('/api/notebooks/refresh', { method: 'POST' });
+
+    const before1 = (await api(`/api/notes/${n1.id}`)).data;
+    const before2 = (await api(`/api/notes/${n2.id}`)).data;
+    assert.equal(before1.updatedTime, initialSyncUpdated1);
+    assert.equal(before1.userUpdatedTime, historicalUserUpdated);
+    assert.equal(before2.updatedTime, historicalSyncUpdated2);
+    assert.equal(before2.userUpdatedTime, historicalSyncUpdated2);
+
+    // 1. Bulk move + retitle
+    const batchRes = await api('/api/notes/batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: [
+          {
+            id: n1.id,
+            baseUpdatedTime: before1.updatedTime,
+            parentId: demoId('nb-reading'),
+            title: 'Evernote Organized',
+          },
+          {
+            id: n2.id,
+            baseUpdatedTime: before2.updatedTime,
+            parentId: demoId('nb-reading'),
+            title: 'Legacy Organized',
+          },
+        ],
+      }),
+    });
+    assert.equal(batchRes.status, 200);
+    assert.deepEqual(
+      batchRes.data.map((r: any) => r.status),
+      ['ok', 'ok']
+    );
+    const newSync1 = batchRes.data[0].updatedTime as number;
+    const newSync2 = batchRes.data[1].updatedTime as number;
+    assert.ok(newSync1 > initialSyncUpdated1, 'sync updated_time advances on batch write');
+    assert.ok(newSync2 > historicalSyncUpdated2, 'sync updated_time advances on legacy note batch write');
+
+    // Verify serialized server items and API responses keep user_updated_time unchanged
+    const afterRaw1 = deserialize(mock.items.get(`${n1.id}.md`)!.content.toString('utf8'), `${n1.id}.md`);
+    assert.equal(afterRaw1.updatedTime, newSync1);
+    assert.equal(afterRaw1.userUpdatedTime, historicalUserUpdated);
+    assert.equal(afterRaw1.properties.user_updated_time, new Date(historicalUserUpdated).toISOString());
+
+    const after1 = (await api(`/api/notes/${n1.id}`)).data;
+    assert.equal(after1.title, 'Evernote Organized');
+    assert.equal(after1.parentId, demoId('nb-reading'));
+    assert.equal(after1.updatedTime, newSync1);
+    assert.equal(after1.userUpdatedTime, historicalUserUpdated);
+    assert.equal(after1.userCreatedTime, historicalUserCreated);
+
+    // Note 2 had user_updated_time: 0; batch write pins its historical date so it does not jump to now
+    const after2 = (await api(`/api/notes/${n2.id}`)).data;
+    assert.equal(after2.updatedTime, newSync2);
+    assert.equal(after2.userUpdatedTime, historicalSyncUpdated2);
+
+    // 2. Conflict detection still uses sync updated_time: stale baseUpdatedTime is rejected by both batch and PUT
+    const staleBatch = await api('/api/notes/batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: [{ id: n1.id, baseUpdatedTime: initialSyncUpdated1, title: 'Should Conflict' }],
+      }),
+    });
+    assert.equal(staleBatch.status, 200);
+    assert.equal(staleBatch.data[0].status, 'conflict');
+
+    const stalePut = await api(`/api/notes/${n1.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ body: 'Stale editor save', baseUpdatedTime: initialSyncUpdated1 }),
+    });
+    assert.equal(stalePut.status, 409);
+
+    // 3. Bulk trash + restore using the updated sync token still preserve user_updated_time
+    const trashRes = await api('/api/notes/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items: [{ id: n1.id, baseUpdatedTime: newSync1 }], trash: true }),
+    });
+    assert.equal(trashRes.data[0].status, 'ok');
+    const afterTrashSync = trashRes.data[0].updatedTime as number;
+    assert.ok(afterTrashSync > newSync1);
+    assert.equal((await api(`/api/notes/${n1.id}`)).data.userUpdatedTime, historicalUserUpdated);
+
+    const restoreRes = await api('/api/notes/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items: [{ id: n1.id, baseUpdatedTime: afterTrashSync }], restore: true }),
+    });
+    assert.equal(restoreRes.data[0].status, 'ok');
+    const afterRestoreSync = restoreRes.data[0].updatedTime as number;
+    assert.ok(afterRestoreSync > afterTrashSync);
+    assert.equal((await api(`/api/notes/${n1.id}`)).data.userUpdatedTime, historicalUserUpdated);
+
+    // 4. Single-note editor save (PUT /api/notes/:id) keeps bumping BOTH updated_time and user_updated_time
+    const editRes = await api(`/api/notes/${n1.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ body: 'Edited in editor', baseUpdatedTime: afterRestoreSync }),
+    });
+    assert.equal(editRes.status, 200);
+    assert.ok(editRes.data.updatedTime >= afterRestoreSync);
+    assert.ok(editRes.data.userUpdatedTime > historicalUserUpdated, 'single-note edit bumps user_updated_time');
   });
 
   test('enforces batch size cap, validates payload, and blocks E2EE accounts', async () => {
