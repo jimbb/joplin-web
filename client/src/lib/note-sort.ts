@@ -1,4 +1,5 @@
 import type { NoteListItem } from "@/lib/types";
+import { noteCreatedTime, noteUpdatedTime } from "@/lib/format";
 
 /** What a list of notes is ordered by; "relevance" is the search's own ranking */
 export type SortField = "relevance" | "updated" | "created" | "title";
@@ -77,7 +78,9 @@ const titleCollator = new Intl.Collator();
  * Returns a sorted copy of `notes`. Relevance keeps the given order (search results arrive ranked)
  * unless `compareRelevance` ranks them; equal notes keep their relative order.
  */
-export function sortNotes<T extends Pick<NoteListItem, "title" | "createdTime" | "updatedTime">>(
+export function sortNotes<
+  T extends Pick<NoteListItem, "title" | "createdTime" | "updatedTime" | "userCreatedTime" | "userUpdatedTime">,
+>(
   notes: readonly T[],
   sort: SortChoice,
   compareRelevance?: (a: T, b: T) => number
@@ -90,6 +93,6 @@ export function sortNotes<T extends Pick<NoteListItem, "title" | "createdTime" |
   if (sort.field === "title") {
     return sorted.sort((a, b) => sign * titleCollator.compare(a.title, b.title));
   }
-  const time = (n: T) => (sort.field === "created" ? n.createdTime : n.updatedTime) || 0;
+  const time = (n: T) => (sort.field === "created" ? noteCreatedTime(n) : noteUpdatedTime(n));
   return sorted.sort((a, b) => sign * (time(a) - time(b)));
 }

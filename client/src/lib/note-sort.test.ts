@@ -46,6 +46,18 @@ describe("sortNotes", () => {
     expect(ids(sortNotes(ranked, { field: "title", order: "asc" }))).toBe("dbac");
     expect(ids(sortNotes(ranked, { field: "title", order: "desc" }))).toBe("cabd");
   });
+
+  it("prefers userUpdatedTime and userCreatedTime over sync times and falls back when missing or zero", () => {
+    const mixed = [
+      { id: "a", title: "Restored", createdTime: 900, updatedTime: 900, userCreatedTime: 100, userUpdatedTime: 200 },
+      { id: "b", title: "Fresh", createdTime: 500, updatedTime: 500, userCreatedTime: 600, userUpdatedTime: 700 },
+      { id: "c", title: "ZeroFallback", createdTime: 400, updatedTime: 400, userCreatedTime: 0, userUpdatedTime: 0 },
+      { id: "d", title: "MissingFallback", createdTime: 300, updatedTime: 300 },
+    ];
+    expect(ids(sortNotes(mixed, { field: "updated", order: "desc" }))).toBe("bcda");
+    expect(ids(sortNotes(mixed, { field: "created", order: "desc" }))).toBe("bcda");
+    expect(ids(sortNotes(mixed, { field: "updated", order: "asc" }))).toBe("adcb");
+  });
 });
 
 describe("loadSort / saveSort", () => {

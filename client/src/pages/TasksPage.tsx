@@ -58,7 +58,7 @@ import { TASKS_QUERY_KEY, useTasks, useToggleInlineTask } from "@/hooks/use-work
 import { useWriteState } from "@/hooks/use-write-state";
 import { ApiError } from "@/lib/api";
 import { formatDueDate, isOverdue } from "@/lib/due";
-import { noteDisplayTitle } from "@/lib/format";
+import { noteDisplayTitle, noteUpdatedTime } from "@/lib/format";
 import { buildNotebookPathMap, findNotebookById, flattenNotebooks } from "@/lib/notebooks";
 import {
   buildNotebookLineageMap,
@@ -111,7 +111,10 @@ interface TaskBase {
   completed: boolean;
   dueMs: number;
   overdue: boolean;
+  /** Sync updated_time (used as baseUpdatedTime when toggling inline checklists) */
   updatedTime: number;
+  /** User-facing updated_time (used for sorting tasks and notebook activity) */
+  userUpdatedTime: number;
 }
 
 type UnifiedTask =
@@ -130,7 +133,7 @@ interface NotebookCategoryInfo {
   topCategory: string;
   tabCount: number;
   totalCount: number;
-  /** Latest `updatedTime` of a task in the current tab */
+  /** Latest `userUpdatedTime` of a task in the current tab */
   tabUpdatedTime: number;
   hidden: boolean;
 }
@@ -421,6 +424,7 @@ export function TasksPage() {
         dueMs: t.todoDue ?? 0,
         overdue: isOverdue({ isTodo: true, todoDue: t.todoDue, todoCompleted: t.todoCompleted }, mountTime),
         updatedTime: t.updatedTime,
+        userUpdatedTime: noteUpdatedTime(t),
         raw: t,
       };
     });
@@ -474,6 +478,7 @@ export function TasksPage() {
         dueMs: 0,
         overdue: false,
         updatedTime: t.updatedTime,
+        userUpdatedTime: noteUpdatedTime(t),
         raw: t,
       };
     });
@@ -482,7 +487,7 @@ export function TasksPage() {
       if (a.completed !== b.completed) return a.completed ? 1 : -1;
       if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
       if (a.dueMs && b.dueMs && a.dueMs !== b.dueMs) return a.dueMs - b.dueMs;
-      return b.updatedTime - a.updatedTime;
+      return b.userUpdatedTime - a.userUpdatedTime;
     });
   }, [
     tasksQuery.data,
@@ -541,7 +546,7 @@ export function TasksPage() {
       nbInfo.totalCount++;
       if (inTab) {
         nbInfo.tabCount++;
-        nbInfo.tabUpdatedTime = Math.max(nbInfo.tabUpdatedTime, item.updatedTime);
+        nbInfo.tabUpdatedTime = Math.max(nbInfo.tabUpdatedTime, item.userUpdatedTime);
       }
     }
 

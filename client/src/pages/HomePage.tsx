@@ -33,7 +33,7 @@ import { usePreferences, useRecentNotes, useSaveScratchpad } from "@/hooks/use-p
 import { useTasks } from "@/hooks/use-workspace";
 import { useWriteState } from "@/hooks/use-write-state";
 import { flattenNotebooks } from "@/lib/notebooks";
-import { formatRelativeTime, noteDisplayTitle } from "@/lib/format";
+import { formatRelativeTime, noteCreatedTime, noteDisplayTitle, noteUpdatedTime } from "@/lib/format";
 
 export function HomePage() {
   const navigate = useNavigate();
@@ -448,7 +448,7 @@ export function HomePage() {
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium text-xs sm:text-sm">{noteDisplayTitle(note)}</div>
                       <div className="truncate text-[11px] text-muted-foreground">
-                        {formatRelativeTime(note.updatedTime)}
+                        {formatRelativeTime(noteUpdatedTime(note))}
                       </div>
                     </div>
                   </Link>
@@ -571,7 +571,7 @@ export function HomePage() {
                         {noteDisplayTitle(note)}
                       </span>
                       <span className="shrink-0 text-[11px] text-muted-foreground">
-                        {formatRelativeTime(note.createdTime)}
+                        {formatRelativeTime(noteCreatedTime(note))}
                       </span>
                     </Link>
                   ))}

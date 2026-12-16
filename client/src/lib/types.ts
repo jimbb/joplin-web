@@ -35,8 +35,13 @@ export interface TrashedNotebook {
 export interface NoteListItem {
   id: string;
   title: string;
+  /** Sync updated_time (used for conflict detection / baseUpdatedTime) */
   updatedTime: number;
   createdTime: number;
+  /** User-facing updated_time (for display and sorting; falls back to updatedTime when missing/0) */
+  userUpdatedTime?: number;
+  /** User-facing created_time (for display and sorting; falls back to createdTime when missing/0) */
+  userCreatedTime?: number;
   deletedTime?: number;
   preview: string;
   notebookId?: string;
@@ -65,6 +70,7 @@ export interface NoteBacklink {
   title: string;
   parentId: string;
   updatedTime: number;
+  userUpdatedTime?: number;
   snippet: string;
 }
 
@@ -77,8 +83,13 @@ export interface Note {
   body: string;
   /** Plain-text preview of the body, as in note lists (built by the server) */
   preview?: string;
+  /** Sync updated_time (used for conflict detection / baseUpdatedTime) */
   updatedTime: number;
   createdTime: number;
+  /** User-facing updated_time (for display; falls back to updatedTime when missing/0) */
+  userUpdatedTime?: number;
+  /** User-facing created_time (for display; falls back to createdTime when missing/0) */
+  userCreatedTime?: number;
   deletedTime?: number;
   parentId: string;
   notebookId: string;
@@ -544,7 +555,10 @@ export interface InlineTaskItem {
   column: number;
   text: string;
   checked: boolean;
+  /** Sync updated_time of the parent note (used as baseUpdatedTime when toggling) */
   updatedTime: number;
+  /** User-facing updated_time of the parent note (for sorting) */
+  userUpdatedTime?: number;
   /** Linked tag ids of the parent note (omitted when untagged) */
   tagIds?: string[];
 }
@@ -660,6 +674,7 @@ export interface AskNotesCitation {
   title: string;
   notebookTitle: string;
   updatedTime: number;
+  userUpdatedTime?: number;
   excerpt: string;
 }
 

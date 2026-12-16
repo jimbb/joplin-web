@@ -42,6 +42,31 @@ describe("NoteListItem", () => {
     expect(screen.getByText("+2")).toBeTruthy();
   });
 
+  it("displays userUpdatedTime instead of sync updatedTime and falls back when userUpdatedTime is 0", () => {
+    const { rerender } = render(
+      <NoteListItem
+        note={{
+          ...baseNote,
+          updatedTime: NOW - 10_000, // "just now" (sync)
+          userUpdatedTime: NOW - 3 * 86400_000, // "3 days ago" (user)
+        }}
+      />
+    );
+    expect(screen.getByText("3 days ago")).toBeTruthy();
+    expect(screen.queryByText("just now")).toBeNull();
+
+    rerender(
+      <NoteListItem
+        note={{
+          ...baseNote,
+          updatedTime: NOW - 2 * 3600_000, // "2 hours ago" (sync fallback)
+          userUpdatedTime: 0,
+        }}
+      />
+    );
+    expect(screen.getByText("2 hours ago")).toBeTruthy();
+  });
+
   it("falls back for an empty title and body", () => {
     render(<NoteListItem note={{ ...baseNote, title: "", preview: "" }} />);
     expect(screen.getByRole("heading", { name: "Untitled Note" })).toBeTruthy();

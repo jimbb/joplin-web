@@ -12,7 +12,7 @@ import { useNotebooks } from "@/hooks/use-notebooks";
 import { useOrganizeJobs, useOrganizeStatus } from "@/hooks/use-organize";
 import { usePreferences, useRecentNotes, useRecordRecentRead } from "@/hooks/use-preferences";
 import { useWriteState } from "@/hooks/use-write-state";
-import { formatRelativeTime, noteDisplayTitle } from "@/lib/format";
+import { formatRelativeTime, noteCreatedTime, noteDisplayTitle } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type RecentTab = "read" | "created";
@@ -64,7 +64,7 @@ export function RecentPage() {
   const items = useMemo(() => {
     const raw =
       tab === "created"
-        ? (recentQuery.data?.recentCreated ?? []).map((n) => ({ ...n, timestamp: n.createdTime }))
+        ? (recentQuery.data?.recentCreated ?? []).map((n) => ({ ...n, timestamp: noteCreatedTime(n) }))
         : (recentQuery.data?.recentRead ?? []).map((n) => ({ ...n, timestamp: n.readAt }));
     const q = filterText.trim().toLowerCase();
     if (!q) return raw;

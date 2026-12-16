@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NoteListItem as NoteListItemType, Notebook, Tag } from "@/lib/types";
 import { NoteListItem } from "./NoteListItem";
 import { getResourceUrl } from "@/lib/api";
-import { formatRelativeTime, noteDisplayTitle } from "@/lib/format";
+import { formatRelativeTime, noteCreatedTime, noteDisplayTitle, noteUpdatedTime } from "@/lib/format";
 import { NOTE_LIST_PAGE_SIZE, NOTE_LIST_VIEW_STORAGE_KEY } from "@/lib/ui-constants";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -251,7 +251,7 @@ export function NoteList({
       if (rankA !== rankB) return rankA < rankB ? -1 : 1;
       const titleA = titleHits.has(a.id);
       if (titleA !== titleHits.has(b.id)) return titleA ? -1 : 1;
-      return (b.updatedTime || 0) - (a.updatedTime || 0);
+      return noteUpdatedTime(b) - noteUpdatedTime(a);
     });
   }, [notes, filterText, searchHitRanks, sort]);
 
@@ -741,7 +741,9 @@ export function NoteList({
                         </p>
                       </div>
                       <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                        <span className="font-mono">{formatRelativeTime(note.updatedTime || note.createdTime)}</span>
+                        <span className="font-mono">
+                          {formatRelativeTime(noteUpdatedTime(note) || noteCreatedTime(note))}
+                        </span>
                         {note.isTodo && (
                           <span className={cn("font-medium", note.todoCompleted ? "text-success" : "text-warning")}>
                             {note.todoCompleted ? "Done" : "To-do"}
@@ -821,7 +823,7 @@ export function NoteList({
                             )}
                           </td>
                           <td className="px-2 py-2 text-right font-mono text-[11px] text-muted-foreground whitespace-nowrap">
-                            {formatRelativeTime(note.updatedTime || note.createdTime)}
+                            {formatRelativeTime(noteUpdatedTime(note) || noteCreatedTime(note))}
                           </td>
                         </tr>
                       );

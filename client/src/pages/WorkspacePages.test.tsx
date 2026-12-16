@@ -316,6 +316,78 @@ describe("TasksPage", () => {
     );
   });
 
+  it("sorts tasks by userUpdatedTime while still sending sync updatedTime as baseUpdatedTime on inline toggle", async () => {
+    const calls = mockBaseWorkspace((call) => {
+      if (call.path === "/api/tasks") {
+        return jsonResponse({
+          todoNotes: [
+            {
+              id: noteAId,
+              title: "Evernote Synced Today",
+              notebookTitle: "Work",
+              todoCompleted: false,
+              todoDue: 0,
+              updatedTime: 9000,
+              userUpdatedTime: 1000,
+            },
+            {
+              id: noteBId,
+              title: "Recently Edited Task",
+              notebookTitle: "Work",
+              todoCompleted: false,
+              todoDue: 0,
+              updatedTime: 5000,
+              userUpdatedTime: 4000,
+            },
+          ],
+          inlineTasks: [
+            {
+              noteId: noteCId,
+              noteTitle: "Launch Plan",
+              notebookTitle: "Work",
+              text: "Inline Checklist Item",
+              line: 2,
+              column: 0,
+              checked: false,
+              updatedTime: 8000,
+              userUpdatedTime: 6000,
+            },
+          ],
+        });
+      }
+      if (call.method === "POST" && call.path === "/api/tasks/toggle") {
+        return jsonResponse({ ...sampleNoteA, id: noteCId, updatedTime: 8500, userUpdatedTime: 8500 });
+      }
+      return undefined;
+    });
+
+    renderWithProviders(<TasksPage />, { route: "/tasks" });
+
+    expect(await screen.findByText("Inline Checklist Item")).toBeTruthy();
+
+    // Order must follow userUpdatedTime descending: Inline (6000) > Recently Edited (4000) > Evernote (1000)
+    const checkboxes = screen.getAllByRole("checkbox");
+    const labels = checkboxes.map((el) => el.getAttribute("aria-label"));
+    expect(labels).toEqual([
+      'Toggle "Inline Checklist Item"',
+      'Toggle "Recently Edited Task"',
+      'Toggle "Evernote Synced Today"',
+    ]);
+
+    // Toggling the inline task must send sync updatedTime (8000), NOT userUpdatedTime (6000)
+    fireEvent.click(screen.getByRole("checkbox", { name: 'Toggle "Inline Checklist Item"' }));
+    await waitFor(() => {
+      const toggleCall = calls.find((c) => c.method === "POST" && c.path === "/api/tasks/toggle");
+      expect(toggleCall?.body).toMatchObject({
+        noteId: noteCId,
+        line: 2,
+        column: 0,
+        checked: true,
+        baseUpdatedTime: 8000,
+      });
+    });
+  });
+
   it("filters, groups, and hides task categories including nested notebook paths", async () => {
     const savedNbId = id("5");
     const fbNbId = id("6");

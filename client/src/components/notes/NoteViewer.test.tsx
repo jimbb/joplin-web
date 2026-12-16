@@ -134,3 +134,47 @@ describe("NoteViewer loading", () => {
     expect(container.querySelector(".animate-pulse")).not.toBeNull();
   });
 });
+
+describe("NoteViewer user timestamps", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("displays userCreatedTime, userUpdatedTime, and backlink userUpdatedTime instead of sync times", () => {
+    const NOW = Date.parse("2026-06-15T12:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+
+    const userCreated = Date.parse("2020-03-10T12:00:00Z");
+    const userUpdated = NOW - 3 * 86400_000; // 3 days ago
+    const backlinkUserUpdated = NOW - 5 * 86400_000; // 5 days ago
+    const expectedCreated = new Date(userCreated).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+
+    renderViewer({
+      note: {
+        ...note,
+        createdTime: NOW - 1000,
+        updatedTime: NOW - 1000,
+        userCreatedTime: userCreated,
+        userUpdatedTime: userUpdated,
+        backlinks: [
+          {
+            id: "1".repeat(32),
+            title: "Linked note",
+            parentId: note.parentId,
+            updatedTime: NOW - 1000,
+            userUpdatedTime: backlinkUserUpdated,
+            snippet: "Points here",
+          },
+        ],
+      },
+    });
+
+    expect(screen.getByText("Updated 3 days ago")).toBeTruthy();
+    expect(screen.getByText(`Created ${expectedCreated}`)).toBeTruthy();
+    expect(screen.getByText("5 days ago")).toBeTruthy();
+    expect(screen.queryByText(/just now/)).toBeNull();
+  });
+});

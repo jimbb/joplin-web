@@ -1,4 +1,18 @@
 /**
+ * User-facing updated timestamp of a note (uses `userUpdatedTime`, falling back to sync `updatedTime`).
+ */
+export function noteUpdatedTime(note: { userUpdatedTime?: number; updatedTime?: number }): number {
+  return note.userUpdatedTime || note.updatedTime || 0;
+}
+
+/**
+ * User-facing created timestamp of a note (uses `userCreatedTime`, falling back to sync `createdTime`).
+ */
+export function noteCreatedTime(note: { userCreatedTime?: number; createdTime?: number }): number {
+  return note.userCreatedTime || note.createdTime || 0;
+}
+
+/**
  * Formats epoch timestamp or date string into human-friendly relative time.
  */
 export function formatRelativeTime(timestamp: number | string | undefined): string {

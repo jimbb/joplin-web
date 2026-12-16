@@ -22,6 +22,7 @@ import { NOTES_QUERY_KEY } from "./use-notes";
 import { NOTEBOOKS_QUERY_KEY } from "./use-notebooks";
 import { TAGS_QUERY_KEY } from "./use-tags";
 import { announceWrite } from "@/lib/cross-tab";
+import { noteUpdatedTime } from "@/lib/format";
 
 /**
  * Refreshes every list that can change after a write and alerts other tabs.
@@ -68,9 +69,19 @@ export function updateNoteInLists(queryClient: QueryClient, saved: Note) {
   const patch = <T extends NoteListItem>(items: T[] | undefined, resort: boolean): T[] | undefined => {
     if (!items?.some((item) => item.id === saved.id)) return items;
     const next = items.map((item) =>
-      item.id === saved.id ? { ...item, title: saved.title, preview, updatedTime: saved.updatedTime } : item
+      item.id === saved.id
+        ? {
+            ...item,
+            title: saved.title,
+            preview,
+            updatedTime: saved.updatedTime,
+            ...(saved.userUpdatedTime !== undefined || item.userUpdatedTime !== undefined
+              ? { userUpdatedTime: noteUpdatedTime(saved) }
+              : {}),
+          }
+        : item
     );
-    return resort ? next.sort((a, b) => b.updatedTime - a.updatedTime) : next;
+    return resort ? next.sort((a, b) => noteUpdatedTime(b) - noteUpdatedTime(a)) : next;
   };
   queryClient.setQueriesData<NoteListItem[]>({ queryKey: NOTES_QUERY_KEY }, (items) => patch(items, true));
   queryClient.setQueriesData<SearchResult[]>({ queryKey: ["search"] }, (items) => patch(items, false));

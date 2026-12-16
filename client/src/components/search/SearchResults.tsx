@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { BookmarkPlus, Search, FileText, Paperclip, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { formatRelativeTime } from "@/lib/format";
+import { formatRelativeTime, noteCreatedTime, noteUpdatedTime } from "@/lib/format";
 import { QueryError } from "@/components/common/QueryError";
 import { NOTE_LIST_PAGE_SIZE, SEARCH_SYNTAX_HINT } from "@/lib/ui-constants";
 import { PromptDialog } from "@/components/common/Dialogs";
@@ -218,7 +218,7 @@ export function SearchResults({
           <div className="space-y-2 pb-6">
             {visibleResults.map((note) => {
               const isActive = selectedNoteId === note.id;
-              const relativeTime = formatRelativeTime(note.updatedTime || note.createdTime);
+              const relativeTime = formatRelativeTime(noteUpdatedTime(note) || noteCreatedTime(note));
 
               // Use snippet matches if available from API
               const snippetMatch = note.matches?.snippet;

@@ -178,6 +178,21 @@ describe("list updates after a save", () => {
     expect(queryClient.getQueryState(NOTES_KEY)?.isInvalidated).toBe(false);
   });
 
+  it("updates both sync updatedTime and userUpdatedTime in lists and resorts by userUpdatedTime", async () => {
+    queryClient.setQueryData<NoteListItem[]>(NOTES_KEY, [
+      { ...item(OTHER_ID, 5000, "Other"), userUpdatedTime: 2500 },
+      { ...item(NOTE_ID, 6000, "Title"), userUpdatedTime: 1000 },
+    ]);
+    mockedUpdate.mockResolvedValueOnce(saved({ updatedTime: 7000, userUpdatedTime: 3000 }));
+
+    await createNoteSaver(queryClient, NOTE_ID, 6000).send({ title: "New title", body: "# New **text**" });
+
+    expect(queryClient.getQueryData<NoteListItem[]>(NOTES_KEY)).toEqual([
+      { ...item(NOTE_ID, 7000, "New title"), userUpdatedTime: 3000, preview: "New text" },
+      { ...item(OTHER_ID, 5000, "Other"), userUpdatedTime: 2500 },
+    ]);
+  });
+
   it("refetches the lists when the note moved or its to-do state changed", async () => {
     for (const changes of [{ parentId: "e".repeat(32) }, { todoCompleted: true }]) {
       seedLists();

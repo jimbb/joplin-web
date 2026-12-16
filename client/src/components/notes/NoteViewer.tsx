@@ -55,7 +55,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { formatRelativeTime, noteDisplayTitle } from "@/lib/format";
+import { formatRelativeTime, noteCreatedTime, noteDisplayTitle, noteUpdatedTime } from "@/lib/format";
 import { TagEditor } from "@/components/tags/TagEditor";
 import { TodoDueDate } from "./TodoDueDate";
 import { Button } from "@/components/ui/button";
@@ -306,10 +306,11 @@ export function NoteViewer({
       : null;
   const author = note.properties?.author?.trim() || null;
   const title = noteDisplayTitle(note);
-  const updatedRelative = formatRelativeTime(note.updatedTime);
-  const createdDate = note.createdTime
+  const updatedRelative = formatRelativeTime(noteUpdatedTime(note));
+  const createdMs = noteCreatedTime(note);
+  const createdDate = createdMs
     ? new Date(
-        note.createdTime < 10000000000 ? note.createdTime * 1000 : note.createdTime
+        createdMs < 10000000000 ? createdMs * 1000 : createdMs
       ).toLocaleDateString(undefined, {
         year: "numeric",
         month: "short",
@@ -1098,7 +1099,7 @@ export function NoteViewer({
                           {bl.title || "Untitled Note"}
                         </span>
                         <span className="text-[10px] font-mono text-muted-foreground shrink-0">
-                          {formatRelativeTime(bl.updatedTime)}
+                          {formatRelativeTime(noteUpdatedTime(bl))}
                         </span>
                       </div>
                       {bl.snippet && (

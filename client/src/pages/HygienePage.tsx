@@ -45,7 +45,7 @@ import {
   useUndismissDuplicates,
 } from "@/hooks/use-workspace";
 import { useWriteState } from "@/hooks/use-write-state";
-import { formatRelativeTime, noteDisplayTitle } from "@/lib/format";
+import { formatRelativeTime, noteDisplayTitle, noteUpdatedTime } from "@/lib/format";
 import type { DuplicateCluster, DuplicateTier, HygieneNoteItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -625,7 +625,7 @@ export function HygienePage() {
                                         </div>
                                       </div>
                                       <span className="shrink-0 text-[11px] font-mono text-muted-foreground">
-                                        {formatRelativeTime(n.updatedTime)}
+                                        {formatRelativeTime(noteUpdatedTime(n))}
                                       </span>
                                     </div>
 
@@ -805,7 +805,7 @@ export function HygienePage() {
                             {noteDisplayTitle(n)}
                           </Link>
                           <div className="text-[11px] font-mono text-muted-foreground">
-                            {n.notebookTitle} · Updated {formatRelativeTime(n.updatedTime)}
+                            {n.notebookTitle} · Updated {formatRelativeTime(noteUpdatedTime(n))}
                           </div>
                         </div>
                         {!readOnly && (
@@ -869,7 +869,7 @@ export function HygienePage() {
                             {noteDisplayTitle(n)}
                           </Link>
                           <div className="text-[11px] font-mono text-muted-foreground">
-                            {n.notebookTitle} · Updated {formatRelativeTime(n.updatedTime)}
+                            {n.notebookTitle} · Updated {formatRelativeTime(noteUpdatedTime(n))}
                           </div>
                         </div>
                         <Button asChild type="button" variant="outline" size="sm" className="h-7 text-xs shrink-0">

@@ -32,7 +32,7 @@ import { ResourceImage } from "@/components/common/ResourceImage";
 import { PdfOpenLink } from "@/components/common/PdfViewer";
 import { useNote } from "@/hooks/use-notes";
 import { useNoteAttachments } from "@/hooks/use-workspace";
-import { noteDisplayTitle } from "@/lib/format";
+import { noteCreatedTime, noteDisplayTitle, noteUpdatedTime } from "@/lib/format";
 import { getCachedPdfThumbnail, getPdfThumbnail } from "@/lib/pdf-thumbnail";
 import { buildComparableText, diffWords } from "@/lib/word-diff";
 import type { DuplicateCluster, HygieneNoteItem, Note, NoteAttachment } from "@/lib/types";
@@ -144,8 +144,8 @@ function ComparePane({
     detail?.notebookPath && detail.notebookPath.length > 0
       ? detail.notebookPath.map((b) => b.title).join(" / ")
       : summary.notebookPath || detail?.notebookTitle || summary.notebookTitle || "Unfiled";
-  const createdTime = detail?.createdTime ?? summary.createdTime;
-  const updatedTime = detail?.updatedTime ?? summary.updatedTime;
+  const createdTime = detail ? noteCreatedTime(detail) : noteCreatedTime(summary);
+  const updatedTime = detail ? noteUpdatedTime(detail) : noteUpdatedTime(summary);
   const tags = detail?.tags ?? summary.tags ?? [];
   const isKeeper = role === "keeper";
 

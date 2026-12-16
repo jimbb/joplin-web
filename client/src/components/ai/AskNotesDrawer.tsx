@@ -7,7 +7,7 @@ import { useNotebooks } from "@/hooks/use-notebooks";
 import { useTags } from "@/hooks/use-tags";
 import { useAskNotes } from "@/hooks/use-workspace";
 import { flattenNotebooks } from "@/lib/notebooks";
-import { formatRelativeTime } from "@/lib/format";
+import { formatRelativeTime, noteUpdatedTime } from "@/lib/format";
 import { MarkdownRenderer } from "@/components/common/MarkdownRenderer";
 import type { AskNotesResponse } from "@/lib/types";
 
@@ -202,7 +202,7 @@ export function AskNotesDrawer({
                             <span className="truncate">{citation.title || "Untitled Note"}</span>
                           </span>
                           <span className="text-[11px] text-muted-foreground shrink-0">
-                            {formatRelativeTime(citation.updatedTime)}
+                            {formatRelativeTime(noteUpdatedTime(citation))}
                           </span>
                         </div>
                         <p className="text-[11px] text-muted-foreground line-clamp-2">{citation.excerpt}</p>

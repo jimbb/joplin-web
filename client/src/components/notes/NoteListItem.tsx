@@ -4,7 +4,7 @@ import { getResourceUrl } from "@/lib/api";
 import { getCachedPdfThumbnail, getPdfThumbnail } from "@/lib/pdf-thumbnail";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { formatRelativeTime, noteDisplayTitle } from "@/lib/format";
+import { formatRelativeTime, noteCreatedTime, noteDisplayTitle, noteUpdatedTime } from "@/lib/format";
 import { dueTime, formatDueDate, isOverdue } from "@/lib/due";
 import type { SelectionModifiers } from "@/hooks/use-note-selection";
 import { AlarmClock, Check, CheckSquare, FileText, Lock, Square, Star } from "lucide-react";
@@ -104,7 +104,7 @@ export const NoteListItem = memo(function NoteListItem({
   onToggleTodo,
   onToggleTodoById,
 }: NoteListItemProps) {
-  const relativeTime = formatRelativeTime(note.updatedTime || note.createdTime);
+  const relativeTime = formatRelativeTime(noteUpdatedTime(note) || noteCreatedTime(note));
   const title = noteDisplayTitle(note);
   const NoteIcon = note.encrypted ? Lock : FileText;
   const due = dueTime(note);
