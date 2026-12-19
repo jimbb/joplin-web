@@ -55,6 +55,7 @@ import { clearDraft, saveDraft, StoredDraft } from "@/lib/drafts";
 import { asSentence } from "@/lib/format";
 import { suggestNoteTitle } from "@/lib/api";
 import { useOrganizeStatus } from "@/hooks/use-organize";
+import { useRegisterEditorDropZone } from "@/components/layout/FileDropZone";
 
 const AUTOSAVE_DELAY_MS = 1500;
 const MODE_STORAGE_KEY = "joplin-editor-mode";
@@ -98,6 +99,9 @@ interface NoteEditorProps {
 }
 
 const isSessionExpired = (err: unknown) => err instanceof ApiError && err.status === 401;
+
+const stripUploadPlaceholders = (body: string) =>
+  body.replace(new RegExp(`${UPLOAD_PLACEHOLDER.source}\\n?`, "g"), "");
 
 const escapeVoiceHtml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -147,6 +151,8 @@ export function NoteEditor({ note, readOnly = false, focusTitle = false, initial
 
   const draftRef = useRef(draft);
   const savedRef = useRef<Draft>({ title: note.title, body: note.body });
+  const initialUpdatedTimeRef = useRef(note.updatedTime);
+  const pendingAttachedToastRef = useRef(false);
   // Saves run one at a time; later ones chain onto the one in flight so each starts from the
   // baseUpdatedTime the previous one returned. A restored draft keeps the base it was written
   // against, so a newer server version conflicts.
@@ -337,13 +343,21 @@ export function NoteEditor({ note, readOnly = false, focusTitle = false, initial
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [saver]);
 
-  // Flush pending changes when the editor closes (switching notes, Done, ...). The flush waits for
-  // any save still in flight, so it compares against (and builds on) that save's result.
-  useEffect(() => {
-    return () => {
-      clearTimer();
-      const pending = { ...draftRef.current, body: draftRef.current.body.replace(UPLOAD_PLACEHOLDER, "") };
-      const reportLost = (err?: unknown) => {
+  /**
+   * Flushes the latest draft (with any still-in-flight upload placeholders stripped) after the
+   * editor has closed. Waits for any in-flight save first so detached uploads completing after
+   * switching or creating another note chain onto the previous save without conflicting.
+   */
+  const flushClosedDraft = useCallback(() => {
+      const getPending = (): Draft => ({
+        ...draftRef.current,
+        body: stripUploadPlaceholders(draftRef.current.body),
+      });
+      const reportLost = (pending: Draft, err?: unknown) => {
+        saveDraft(note.id, {
+          ...pending,
+          baseUpdatedTime: saver.baseUpdatedTime ?? initialUpdatedTimeRef.current,
+        });
         // A refusal (422) says why, e.g. end-to-end encryption; other failures only that it failed
         const reason = isReadOnlyError(err) ? `${asSentence(err.message)} ` : "";
         toast.error(`Could not save "${pending.title || "Untitled"}"`, {
@@ -361,30 +375,68 @@ export function NoteEditor({ note, readOnly = false, focusTitle = false, initial
           void inflight.then(flush);
           return;
         }
-        if (sameDraft(pending, savedRef.current)) return;
-        // The session-expired dialog already says the draft is kept on this device
-        if (getConnectionSnapshot().sessionExpired) return;
-        if (conflictRef.current) {
-          reportLost();
+        const pending = getPending();
+        if (sameDraft(pending, savedRef.current)) {
+          if (uploadsRef.current === 0) clearDraft(note.id);
           return;
         }
+        // The session-expired dialog already says the draft is kept on this device
+        if (getConnectionSnapshot().sessionExpired) {
+          saveDraft(note.id, {
+            ...pending,
+            baseUpdatedTime: saver.baseUpdatedTime ?? initialUpdatedTimeRef.current,
+          });
+          return;
+        }
+        if (conflictRef.current) {
+          reportLost(pending);
+          return;
+        }
+        const announceAttached = pendingAttachedToastRef.current;
+        pendingAttachedToastRef.current = false;
         void saver.send(
           { title: pending.title, body: pending.body },
           {
             onSaved: (saved) => {
               savedRef.current = pending;
-              clearDraft(note.id);
+              if (uploadsRef.current === 0) clearDraft(note.id);
+              else saveDraft(note.id, { ...pending, baseUpdatedTime: saved.updatedTime });
+              if (announceAttached) {
+                invalidateLists(queryClient);
+                toast.success(`Attached file to "${saved.title || "Untitled"}"`);
+              }
               onSavedRef.current?.(saved);
             },
             onError: (err) => {
-              if (!isSessionExpired(err)) reportLost(err);
+              if (announceAttached) pendingAttachedToastRef.current = true;
+              if (!isSessionExpired(err)) reportLost(pending, err);
             },
           }
         );
       };
       flush();
+    },
+    [note.id, queryClient, saver]
+  );
+
+  // Flush pending changes when the editor closes (switching notes, Done, ...). The flush waits for
+  // any save still in flight, so it compares against (and builds on) that save's result.
+  useEffect(() => {
+    const fallbackUpdatedTime = initialUpdatedTimeRef.current;
+    return () => {
+      clearTimer();
+      // Keep any unfinished upload placeholders out of localStorage in case the tab closes before they finish
+      if (uploadsRef.current > 0) {
+        const stripped: Draft = {
+          ...draftRef.current,
+          body: stripUploadPlaceholders(draftRef.current.body),
+        };
+        if (sameDraft(stripped, savedRef.current)) clearDraft(note.id);
+        else saveDraft(note.id, { ...stripped, baseUpdatedTime: saver.baseUpdatedTime ?? fallbackUpdatedTime });
+      }
+      flushClosedDraft();
     };
-  }, [note.id, saver]);
+  }, [note.id, saver, flushClosedDraft]);
 
   // What the live region announces: uploads, failures and conflicts, and "Saved" only once a
   // failure or conflict is resolved (routine autosaves stay silent)
@@ -422,22 +474,49 @@ export function NoteEditor({ note, readOnly = false, focusTitle = false, initial
   const handleUploadsChange = (source: UploadSource, pending: number) => {
     uploadsBySourceRef.current[source] = pending;
     uploadsRef.current = uploadsBySourceRef.current.markdown + uploadsBySourceRef.current.rich;
-    setUploadCount(uploadsRef.current);
+    if (!unmountedRef.current) {
+      setUploadCount(uploadsRef.current);
+      return;
+    }
+    if (uploadsRef.current === 0 && !saver.inflight) {
+      const stripped: Draft = {
+        ...draftRef.current,
+        body: stripUploadPlaceholders(draftRef.current.body),
+      };
+      if (sameDraft(stripped, savedRef.current)) clearDraft(note.id);
+    }
   };
 
   /**
-   * Links an upload that finished after its editor closed (another layout was picked meanwhile):
-   * in place of its placeholder if the text still has it, else at the end of the text.
+   * Links an upload that finished after its editor closed:
+   * - If the user only switched editor layouts, updates the open draft in place.
+   * - If the user navigated away or created another note before the upload finished, patches the
+   *   previous note's draft in memory and flushes it through the note saver so the file isn't lost.
    */
   const handleDetachedUpload = (link: string, placeholder?: string) => {
-    if (unmountedRef.current) return;
     const body = draftRef.current.body;
+    let nextBody: string | null = null;
     if (placeholder) {
-      if (body.includes(placeholder)) updateDraft({ body: body.replace(placeholder, () => link) });
+      if (body.includes(placeholder)) {
+        nextBody = body.replace(placeholder, () => link);
+      }
     } else if (link) {
       const text = body.trimEnd();
-      updateDraft({ body: text ? `${text}\n\n${link}` : link });
+      nextBody = text ? `${text}\n\n${link}` : link;
     }
+
+    if (nextBody === null) return;
+
+    if (unmountedRef.current) {
+      draftRef.current = { ...draftRef.current, body: nextBody };
+      if (link) {
+        pendingAttachedToastRef.current = true;
+        flushClosedDraft();
+      }
+      return;
+    }
+
+    updateDraft({ body: nextBody });
   };
 
   const retryRichEditor = () => {
@@ -511,6 +590,7 @@ export function NoteEditor({ note, readOnly = false, focusTitle = false, initial
   const showEditor = effectiveMode === "edit" || effectiveMode === "split";
   const showPreview = effectiveMode === "preview" || effectiveMode === "split";
   const showUploadTools = showEditor || isRichMode;
+  useRegisterEditorDropZone(showUploadTools);
 
   const modeOptions = [
     { id: "rich" as const, label: "Rich", icon: Type },
@@ -792,7 +872,7 @@ export function NoteEditor({ note, readOnly = false, focusTitle = false, initial
         )}
       >
         {isRichMode && (
-          <div className="min-h-0 overflow-hidden px-4 sm:px-10 lg:px-12 pt-2">
+          <div data-file-drop-zone="editor" className="min-h-0 overflow-hidden px-4 sm:px-10 lg:px-12 pt-2">
             <div className="h-full max-w-4xl mx-auto">
               {/* A failed chunk (offline, or this tab predates a deployment) only takes out Rich mode */}
               <ErrorBoundary
@@ -841,6 +921,7 @@ export function NoteEditor({ note, readOnly = false, focusTitle = false, initial
         )}
         {showEditor && (
           <div
+            data-file-drop-zone="editor"
             className={cn(
               "min-h-0 overflow-hidden px-4 sm:px-10 lg:px-12 pt-2",
               effectiveMode === "split" && "lg:border-r border-border/40 lg:pr-8"

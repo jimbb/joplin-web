@@ -958,6 +958,13 @@ export async function uploadResource(file: File): Promise<UploadedResource> {
 }
 
 /**
+ * Permanently deletes an attachment resource (e.g. to clean up an orphaned upload when note creation fails).
+ */
+export async function deleteResource(id: string): Promise<void> {
+  await request(`/api/resources/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/**
  * Downloads a resource (attachment) with the session and saves it under the given name.
  */
 export async function downloadResource(resourceId: string, fileName: string): Promise<void> {

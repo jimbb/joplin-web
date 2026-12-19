@@ -14,6 +14,7 @@ import {
   Columns3,
   FileQuestion,
   FileText,
+  FileUp,
   FolderInput,
   LayoutGrid,
   LayoutList,
@@ -32,8 +33,10 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FileDropOverlay, useFileDrop } from "@/components/layout/FileDropZone";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { QueryError, StaleDataHint } from "@/components/common/QueryError";
@@ -83,6 +86,9 @@ interface NoteListProps {
   /** Shows the "New" menu when provided */
   onCreateNote?: (isTodo: boolean) => void;
   isCreating?: boolean;
+  /** Optional override for "From file…" in the New menu (falls back to the workspace file-drop controller) */
+  onImportFiles?: (files: File[]) => void;
+  isImportingFiles?: boolean;
   onToggleTodo?: (id: string, completed: boolean) => void;
   /** Content above the notes (e.g. trashed notebooks), given the current filter text */
   renderLeading?: (filterText: string) => React.ReactNode;
@@ -151,6 +157,8 @@ export function NoteList({
   emptyAction,
   onCreateNote,
   isCreating = false,
+  onImportFiles,
+  isImportingFiles = false,
   onToggleTodo,
   renderLeading,
   notebooks = [],
@@ -184,6 +192,45 @@ export function NoteList({
   const [tagOpen, setTagOpen] = useState(false);
   const [tagValue, setTagValue] = useState("");
   const [titleDetail, setTitleDetail] = useTitleDetail();
+  const fileDrop = useFileDrop();
+  const pendingImportInputRef = useRef<HTMLInputElement | null>(null);
+
+  const removePendingImportInput = useCallback(() => {
+    pendingImportInputRef.current?.remove();
+    pendingImportInputRef.current = null;
+  }, []);
+
+  useEffect(() => removePendingImportInput, [removePendingImportInput]);
+
+  const handlePickedFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    if (onImportFiles) {
+      onImportFiles(files);
+      return;
+    }
+    void fileDrop?.importToCurrentTarget(files, "separate", 0, "picker");
+  };
+
+  const openFilePicker = () => {
+    removePendingImportInput();
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.hidden = true;
+    input.setAttribute("aria-label", "Import files as notes");
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files ?? []);
+      removePendingImportInput();
+      handlePickedFiles(files);
+    });
+    input.addEventListener("cancel", removePendingImportInput);
+    document.body.appendChild(input);
+    pendingImportInputRef.current = input;
+    input.click();
+  };
+
+  const canImportFromMenu = Boolean(onImportFiles || (fileDrop && !fileDrop.readOnly));
+  const isBusyCreating = isCreating || isImportingFiles || Boolean(fileDrop?.isImporting);
 
   const { data: fetchedTags } = useTags(tagsProp === undefined && viewMode === "board");
   // The filter also keeps notes the full-text search finds (body and attachment OCR), not just
@@ -436,7 +483,10 @@ export function NoteList({
   const showSelectToggle = canSelect && !isLoading && !error && (notes.length > 0 || isSelecting);
 
   return (
-    <div className="flex flex-col h-full bg-background border-r border-border">
+    <div
+      data-file-drop-zone="notelist"
+      className="relative flex flex-col h-full bg-background border-r border-border"
+    >
       {/* Top bar with Title, Select toggle, Sort & New */}
       <div className="px-4 py-3.5 border-b border-border space-y-2.5 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
@@ -480,12 +530,17 @@ export function NoteList({
             {onCreateNote && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button size="sm" className="h-7 gap-1 px-2.5" disabled={isCreating} aria-label="Create new note">
-                    {isCreating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                  <Button
+                    size="sm"
+                    className="h-7 gap-1 px-2.5"
+                    disabled={isBusyCreating}
+                    aria-label="Create new note"
+                  >
+                    {isBusyCreating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                     New
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-40">
+                <DropdownMenuContent align="end" className="w-44">
                   <DropdownMenuItem onClick={() => onCreateNote(false)}>
                     <FileText className="h-4 w-4" />
                     Note
@@ -494,6 +549,15 @@ export function NoteList({
                     <CheckSquare className="h-4 w-4" />
                     To-do
                   </DropdownMenuItem>
+                  {canImportFromMenu && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={openFilePicker}>
+                        <FileUp className="h-4 w-4" />
+                        From file…
+                      </DropdownMenuItem>
+                    </>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -1107,6 +1171,7 @@ export function NoteList({
           )}
         </div>
       )}
+      <FileDropOverlay compact />
     </div>
   );
 }

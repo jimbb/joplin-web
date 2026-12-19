@@ -3,10 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { Note } from "@/lib/types";
-import { draftOwner, setDraftOwner } from "@/lib/drafts";
+import { draftOwner, findRestorableDraft, setDraftOwner } from "@/lib/drafts";
 import { resetConnection } from "@/lib/connection";
 import { FetchCall, jsonResponse, mockFetch } from "@/test/fetch-mock";
 import { NoteEditor } from "./NoteEditor";
+import { toast } from "sonner";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn(), dismiss: vi.fn() },
@@ -51,14 +52,14 @@ function mockServer(note: Note) {
 
 function renderEditor(note: Note) {
   const onDone = vi.fn();
-  render(
+  const result = render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
         <NoteEditor note={note} focusTitle onDone={onDone} />
       </MemoryRouter>
     </QueryClientProvider>
   );
-  return onDone;
+  return { onDone, unmount: result.unmount };
 }
 
 function attachPdf() {
@@ -139,7 +140,7 @@ describe("NoteEditor uploads across a layout switch", () => {
       if (call.method === "PUT") return jsonResponse({ ...note, ...(call.body as object), updatedTime: 2000 });
       return undefined;
     });
-    const onDone = renderEditor(note);
+    const { onDone } = renderEditor(note);
 
     attachPdf();
     await waitFor(() => expect(document.querySelector(".cm-content")?.textContent).toContain("Uploading report.pdf…"));
@@ -172,5 +173,147 @@ describe("NoteEditor uploads across a layout switch", () => {
     await waitFor(() => expect(document.querySelector(".cm-content")?.textContent).toContain(`[report.pdf](:/${RESOURCE_ID})`));
     await waitFor(() => expect(screen.getByRole("button", { name: "Done" })).toHaveProperty("disabled", false));
     expect(await savedBody(calls)).toBe(`Intro\n\n[report.pdf](:/${RESOURCE_ID})`);
+  });
+});
+
+describe("NoteEditor uploads completing after switching to another note", () => {
+  it("saves an in-flight Markdown upload onto the previous note after unmount", async () => {
+    localStorage.setItem("joplin-editor-mode", "split");
+    const { calls, release } = mockServer(newNote);
+    const { unmount } = renderEditor(newNote);
+
+    attachPdf();
+    await waitFor(() => expect(document.querySelector(".cm-content")?.textContent).toContain("Uploading report.pdf…"));
+
+    // User switches away or creates another note before the upload finishes
+    unmount();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+
+    release();
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT" && c.path === `/api/notes/${NOTE_ID}`)).toBe(true));
+    const put = calls.find((c) => c.method === "PUT" && c.path === `/api/notes/${NOTE_ID}`)!;
+    expect(put.body).toEqual({
+      title: "",
+      body: `[report.pdf](:/${RESOURCE_ID})`,
+      baseUpdatedTime: 1000,
+    });
+    expect(findRestorableDraft(newNote)).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith('Attached file to "Untitled"');
+  });
+
+  it("chains an in-flight Rich upload after the unmount text flush without conflict", async () => {
+    localStorage.setItem("joplin-editor-mode", "rich");
+    let releaseUpload!: () => void;
+    const uploadGate = new Promise<void>((resolve) => (releaseUpload = resolve));
+    let version = 1000;
+
+    const calls = mockFetch(async (call) => {
+      if (call.method === "POST" && call.path === "/api/resources") {
+        await uploadGate;
+        return jsonResponse({ id: RESOURCE_ID, title: "report.pdf", mime: "application/pdf", size: 8 }, 201);
+      }
+      if (call.method === "PUT" && call.path === `/api/notes/${NOTE_ID}`) {
+        version += 1000;
+        return jsonResponse({ ...newNote, ...(call.body as object), updatedTime: version });
+      }
+      return undefined;
+    });
+
+    const { unmount } = renderEditor(newNote);
+    await richContent();
+
+    fireEvent.change(screen.getByLabelText("Note title"), { target: { value: "Statement" } });
+    attachPdf();
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/resources")).toBe(true));
+
+    // Unmount flushes the title first (PUT #1); upload finishes afterwards (PUT #2)
+    unmount();
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1));
+
+    releaseUpload();
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2));
+
+    const puts = calls.filter((c) => c.method === "PUT");
+    expect(puts[0].body).toEqual({ title: "Statement", body: "", baseUpdatedTime: 1000 });
+    expect(puts[1].body).toEqual({
+      title: "Statement",
+      body: `[report.pdf](:/${RESOURCE_ID})`,
+      baseUpdatedTime: 2000,
+    });
+  });
+
+  it("saves both attachments when two uploads finish after unmount", async () => {
+    localStorage.setItem("joplin-editor-mode", "split");
+    const res1 = "1".repeat(32);
+    const res2 = "2".repeat(32);
+    let release1!: () => void;
+    let release2!: () => void;
+    const gate1 = new Promise<void>((r) => (release1 = r));
+    const gate2 = new Promise<void>((r) => (release2 = r));
+    let uploadNum = 0;
+    let version = 1000;
+
+    const calls = mockFetch(async (call) => {
+      if (call.method === "POST" && call.path === "/api/resources") {
+        const idx = ++uploadNum;
+        if (idx === 1) {
+          await gate1;
+          return jsonResponse({ id: res1, title: "one.pdf", mime: "application/pdf", size: 8 }, 201);
+        }
+        await gate2;
+        return jsonResponse({ id: res2, title: "two.pdf", mime: "application/pdf", size: 8 }, 201);
+      }
+      if (call.method === "PUT" && call.path === `/api/notes/${NOTE_ID}`) {
+        version += 1000;
+        return jsonResponse({ ...newNote, ...(call.body as object), updatedTime: version });
+      }
+      return undefined;
+    });
+
+    const { unmount } = renderEditor(newNote);
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["%PDF-1.4"], "one.pdf", { type: "application/pdf" }),
+          new File(["%PDF-1.4"], "two.pdf", { type: "application/pdf" }),
+        ],
+      },
+    });
+    await waitFor(() => expect(document.querySelector(".cm-content")?.textContent).toContain("Uploading two.pdf…"));
+
+    unmount();
+    release1();
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1));
+    expect((calls.filter((c) => c.method === "PUT")[0].body as { body: string }).body.trim()).toBe(`[one.pdf](:/${res1})`);
+
+    release2();
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2));
+    expect((calls.filter((c) => c.method === "PUT")[1].body as { body: string }).body.trim()).toBe(
+      `[one.pdf](:/${res1})\n[two.pdf](:/${res2})`
+    );
+  });
+
+  it("clears the stored draft and does not save when an upload fails after unmount", async () => {
+    localStorage.setItem("joplin-editor-mode", "split");
+    let fail!: () => void;
+    const gate = new Promise<void>((resolve) => (fail = resolve));
+    const calls = mockFetch(async (call) => {
+      if (call.path === "/api/resources") {
+        await gate;
+        return jsonResponse({ error: "Server error" }, 500);
+      }
+      return undefined;
+    });
+
+    const { unmount } = renderEditor(newNote);
+    attachPdf();
+    await waitFor(() => expect(document.querySelector(".cm-content")?.textContent).toContain("Uploading report.pdf…"));
+
+    unmount();
+    fail();
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    expect(findRestorableDraft(newNote)).toBeNull();
   });
 });

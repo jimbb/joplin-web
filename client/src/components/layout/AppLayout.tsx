@@ -10,6 +10,7 @@ import { ConnectionBanner } from "./ConnectionBanner";
 import { ReadOnlyBanner } from "./ReadOnlyBanner";
 import { CommandPalette } from "@/components/common/CommandPalette";
 import { AskNotesDrawer } from "@/components/ai/AskNotesDrawer";
+import { FileDropOutcome, FileDropOverlay, FileDropWorkspace } from "./FileDropZone";
 
 interface AppLayoutProps {
   sidebar: (props: {
@@ -32,6 +33,12 @@ interface AppLayoutProps {
   /** The account can't be written (end-to-end encryption): shows a banner with `readOnlyReason` */
   readOnly?: boolean;
   readOnlyReason?: string | null;
+  /** Preferred notebook for drag-and-drop file imports (defaults to Inbox / Pending to sort) */
+  dropNotebookId?: string | null;
+  /** Optional tag applied to notes created by dragging files onto the workspace */
+  dropTagTitle?: string | null;
+  /** Called after one or more notes are created from dropped/picked files */
+  onFileNotesCreated?: (outcome: FileDropOutcome) => void;
 }
 
 export function AppLayout({
@@ -49,6 +56,9 @@ export function AppLayout({
   isSearchActive = false,
   readOnly = false,
   readOnlyReason = null,
+  dropNotebookId = null,
+  dropTagTitle = null,
+  onFileNotesCreated,
 }: AppLayoutProps) {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -75,7 +85,13 @@ export function AppLayout({
   const openAskAi = () => setAskAiOpen(true);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-background">
+    <FileDropWorkspace
+      className="flex h-screen w-full overflow-hidden bg-background"
+      readOnly={readOnly}
+      dropNotebookId={dropNotebookId}
+      dropTagTitle={dropTagTitle}
+      onFileNotesCreated={onFileNotesCreated}
+    >
       {/* Desktop Persistent Sidebar */}
       <div className="hidden md:flex w-64 lg:w-72 shrink-0 h-full">
         {sidebar({ aiEnabled, onOpenAskAi: openAskAi })}
@@ -128,8 +144,9 @@ export function AppLayout({
         />
         <ConnectionBanner />
         {readOnly && <ReadOnlyBanner reason={readOnlyReason} />}
-        <main className="flex-1 min-h-0 overflow-hidden">
+        <main className="relative flex-1 min-h-0 overflow-hidden">
           {children}
+          <FileDropOverlay />
         </main>
       </div>
 
@@ -149,6 +166,6 @@ export function AppLayout({
           defaultTagId={defaultAiTagId}
         />
       )}
-    </div>
+    </FileDropWorkspace>
   );
 }

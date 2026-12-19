@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useRef } from "react";
 import { Link, useLocation, useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { AppLayout } from "@/components/layout/AppLayout";
+import type { FileDropOutcome } from "@/components/layout/FileDropZone";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { NoteList } from "@/components/notes/NoteList";
 import { NoteViewer } from "@/components/notes/NoteViewer";
@@ -579,6 +580,35 @@ export function NotesPage() {
     ? { title: "This notebook is empty", description: "Create a note to get started." }
     : { title: "No notes yet", description: "Create your first note to get started." };
 
+  const selectedTagTitle = useMemo(
+    () => (selectedTagId ? tags?.find((t) => t.id === selectedTagId)?.title ?? null : null),
+    [tags, selectedTagId]
+  );
+
+  const handleFileNotesCreated = ({ created, notebookId, via }: FileDropOutcome) => {
+    const first = created[0];
+    if (!first) return;
+    setSearchQuery("");
+    setEditIntentNoteId(null);
+    if (via === "notebook") {
+      navigate(scopeUrl({ kind: "notebook", notebookId }, first.id));
+      return;
+    }
+    if (scope.kind === "notebook" && scope.notebookId === notebookId) {
+      navigate(scopeUrl(scope, first.id));
+      return;
+    }
+    if (scope.kind === "all") {
+      navigate(scopeUrl(scope, first.id));
+      return;
+    }
+    if (scope.kind === "tag" && selectedTagTitle) {
+      navigate(scopeUrl(scope, first.id));
+      return;
+    }
+    navigate(scopeUrl({ kind: "notebook", notebookId }, first.id));
+  };
+
   return (
     <AppLayout
       notebookTitle={notebookTitle}
@@ -592,6 +622,9 @@ export function NotesPage() {
       onSearchChange={handleSearchChange}
       readOnly={readOnly}
       readOnlyReason={readOnlyReason}
+      dropNotebookId={selectedNotebookId}
+      dropTagTitle={selectedTagTitle}
+      onFileNotesCreated={handleFileNotesCreated}
       sidebar={({ onCloseMobile, aiEnabled, onOpenAskAi }) => (
         <Sidebar
           selectedNotebookId={selectedNotebookId}

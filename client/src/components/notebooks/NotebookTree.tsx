@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Notebook } from "@/lib/types";
 import { collectNotebookIds, findNotebookAncestors } from "@/lib/notebooks";
+import { extractDroppedFiles, hasDraggedFiles } from "@/lib/file-drop";
+import { useFileDrop } from "@/components/layout/FileDropZone";
 import { ChevronRight, Folder, FolderInput, FolderOpen, FolderPlus, Lock, MoreHorizontal, Pencil, Star, Trash2 } from "lucide-react";
 import {
   DropdownMenu,
@@ -82,11 +84,27 @@ function NotebookItem({
   depth,
 }: NotebookItemProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const fileDrop = useFileDrop();
+  const expandTimerRef = useRef<number | null>(null);
   const hasChildren = Boolean(notebook.children && notebook.children.length > 0);
   const isSelected = selectedNotebookId === notebook.id;
   const isOpen = expandedIds.has(notebook.id);
   const isFavorite = Boolean(favoriteNotebookIds?.has(notebook.id));
   const hasMenuActions = Boolean((onNotebookAction || onToggleFavoriteNotebook) && !notebook.encrypted);
+  const canAcceptDrop = Boolean(fileDrop && !fileDrop.readOnly);
+  const isDropHovered = Boolean(canAcceptDrop && fileDrop?.hoveredNotebookId === notebook.id);
+
+  const clearExpandTimer = () => {
+    if (expandTimerRef.current !== null) {
+      window.clearTimeout(expandTimerRef.current);
+      expandTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearExpandTimer, []);
+  useEffect(() => {
+    if (!isDropHovered) clearExpandTimer();
+  }, [isDropHovered]);
 
   const toggleOpen = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -95,6 +113,51 @@ function NotebookItem({
 
   const handleSelect = () => {
     onSelectNotebook(notebook.id);
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!canAcceptDrop || !fileDrop || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    fileDrop.setHoveredNotebook(notebook.id);
+    if (hasChildren && !isOpen && expandTimerRef.current === null) {
+      expandTimerRef.current = window.setTimeout(() => {
+        expandTimerRef.current = null;
+        onToggleExpand(notebook.id);
+      }, 600);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!canAcceptDrop || !fileDrop || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = notebook.encrypted ? "none" : "copy";
+    if (fileDrop.hoveredNotebookId !== notebook.id) {
+      fileDrop.setHoveredNotebook(notebook.id);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!canAcceptDrop || !fileDrop) return;
+    const related = e.relatedTarget as Node | null;
+    if (related && e.currentTarget.contains(related)) return;
+    e.stopPropagation();
+    clearExpandTimer();
+    if (fileDrop.hoveredNotebookId === notebook.id) {
+      fileDrop.setHoveredNotebook(null);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!canAcceptDrop || !fileDrop || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearExpandTimer();
+    fileDrop.resetDrag();
+    const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer);
+    if (files.length === 0 && skippedDirectories === 0) return;
+    void fileDrop.dropOnNotebook(notebook, files, skippedDirectories);
   };
 
   const title = notebook.title || "Untitled Folder";
@@ -106,13 +169,22 @@ function NotebookItem({
       {/* The row is only a container: the label, chevron and menu are sibling controls, so no
           button is nested in another. Clicking the row's padding still selects the notebook. */}
       <div
+        data-notebook-drop-target={notebook.id}
         onClick={handleSelect}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
         style={{ paddingLeft: `${Math.max(depth * 14 + 8, 8)}px` }}
         className={cn(
           "group flex items-center justify-between py-1.5 pr-2.5 rounded-lg text-sm transition-all duration-150 cursor-pointer has-[.row-label:focus-visible]:ring-1 has-[.row-label:focus-visible]:ring-ring",
-          isSelected
-            ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-            : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+          isDropHovered
+            ? notebook.encrypted
+              ? "bg-destructive/10 text-destructive ring-1 ring-destructive/50 cursor-not-allowed"
+              : "bg-primary/15 text-foreground font-medium ring-2 ring-primary"
+            : isSelected
+              ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
         )}
       >
         {hasChildren ? (
@@ -214,20 +286,33 @@ function NotebookItem({
           </DropdownMenu>
         )}
 
-        {hasCount && (
-          <Badge
-            variant="secondary"
-            aria-hidden="true"
+        {isDropHovered ? (
+          <span
             className={cn(
-              "px-1.5 py-0 text-[10px] font-mono shrink-0 h-4 min-w-[18px] flex items-center justify-center transition-colors",
-              isSelected
-                ? "bg-primary/15 text-foreground border-primary/30"
-                : "bg-muted text-muted-foreground group-hover:bg-muted-foreground/20"
+              "px-1.5 py-0.5 text-[10px] font-semibold rounded shrink-0",
+              notebook.encrypted
+                ? "bg-destructive/15 text-destructive"
+                : "bg-primary text-primary-foreground"
             )}
           >
-            {/* Trimmed to the cap height so the digits sit in the middle of the pill */}
-            <span className="[text-box:trim-both_cap_alphabetic]">{notebook.noteCount}</span>
-          </Badge>
+            {notebook.encrypted ? "Locked" : "Drop"}
+          </span>
+        ) : (
+          hasCount && (
+            <Badge
+              variant="secondary"
+              aria-hidden="true"
+              className={cn(
+                "px-1.5 py-0 text-[10px] font-mono shrink-0 h-4 min-w-[18px] flex items-center justify-center transition-colors",
+                isSelected
+                  ? "bg-primary/15 text-foreground border-primary/30"
+                  : "bg-muted text-muted-foreground group-hover:bg-muted-foreground/20"
+              )}
+            >
+              {/* Trimmed to the cap height so the digits sit in the middle of the pill */}
+              <span className="[text-box:trim-both_cap_alphabetic]">{notebook.noteCount}</span>
+            </Badge>
+          )
         )}
       </div>
 
